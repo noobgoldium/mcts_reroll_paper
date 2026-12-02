@@ -28,8 +28,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      TIER: \${{ inputs.tier }}
-      GOALS: \${{ inputs.goals }}
+      TIER: ${{ inputs.tier }}
+      GOALS: ${{ inputs.goals }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
 
       - name: Download MCTS CSV artifacts
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p csv_in
           python - <<'PY'
@@ -94,15 +94,15 @@ jobs:
         run: |
           python q2_regression.py \
             --csv-dir csv_in \
-            --bootstrap "\${{ inputs.bootstrap }}" \
-            --min-episodes-per-point "\${{ inputs.min_episodes_per_point }}" \
-            --output-prefix "out/q2_tier_\${{ inputs.tier }}"
+            --bootstrap "${{ inputs.bootstrap }}" \
+            --min-episodes-per-point "${{ inputs.min_episodes_per_point }}" \
+            --output-prefix "out/q2_tier_${{ inputs.tier }}"
 
       - name: Upload Q2 results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: q2-slot-event-results-t\${{ inputs.tier }}-\${{ github.run_number }}
-          path: out/q2_tier_\${{ inputs.tier }}_*.csv
+          name: q2-slot-event-results-t${{ inputs.tier }}-${{ github.run_number }}
+          path: out/q2_tier_${{ inputs.tier }}_*.csv
           retention-days: 90
           if-no-files-found: warn
