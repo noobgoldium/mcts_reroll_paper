@@ -82,6 +82,8 @@ def load_data(csv_dir: Path, max_rows_per_file: int, seed: int):
             ]
             if chunk.empty:
                 continue
+            # Align tuple order with the explicit DataFrame column order below.
+            chunk = chunk[required]
             # Reservoir sample rows; duplicates are deliberately retained.
             for row in chunk.itertuples(index=False, name=None):
                 seen += 1
