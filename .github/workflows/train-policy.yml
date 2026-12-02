@@ -1,0 +1,95 @@
+name: Train MCTS Policy Network
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_rows_per_file:
+        description: "Reservoir sample cap per merged CSV (0 = all eligible rows)"
+        required: true
+        default: "20000"
+        type: string
+      epochs:
+        description: "Maximum training epochs"
+        required: true
+        default: "50"
+        type: string
+      batch_size:
+        description: "Mini-batch size"
+        required: true
+        default: "512"
+        type: string
+      seed:
+        description: "Reproducibility seed"
+        required: true
+        default: "42"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  train:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository and download Git LFS data
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pandas scikit-learn torch
+
+      - name: Verify merged dataset and LFS checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(find merged -maxdepth 1 -type f -name 'biscuit_tier_*_goal_*_merged.csv' | wc -l)" -eq 50
+          if grep -rl '^version https://git-lfs.github.com/spec/v1' merged --include='*.csv'; then
+            echo "Git LFS pointer files remain; dataset was not downloaded." >&2
+            exit 1
+          fi
+          du -sh merged
+          python - <<'PY'
+          import csv
+          from pathlib import Path
+          files = sorted(Path("merged").glob("biscuit_tier_*_goal_*_merged.csv"))
+          expected = None
+          for path in files:
+              with path.open(newline="", encoding="utf-8-sig") as f:
+                  header = next(csv.reader(f))
+              if expected is None:
+                  expected = header
+              elif header != expected:
+                  raise SystemExit(f"Schema mismatch: {path}")
+              if len(header) != 86:
+                  raise SystemExit(f"Expected 86 columns, got {len(header)} in {path}")
+          print(f"Validated {len(files)} merged CSV headers ({len(expected)} columns).")
+          PY
+
+      - name: Train policy imitation model
+        run: |
+          python q1_classifier.py \
+            --csv-dir merged \
+            --output-dir training_output \
+            --max-rows-per-file "${{ inputs.max_rows_per_file }}" \
+            --epochs "${{ inputs.epochs }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --seed "${{ inputs.seed }}"
+
+      - name: Upload model and evaluation artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcts-policy-model-${{ github.run_number }}
+          path: training_output/
+          if-no-files-found: error
+          retention-days: 90
