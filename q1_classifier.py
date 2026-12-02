@@ -1,216 +1,243 @@
-"""
-Q1: 언제 빛도우로 전환하는 게 최적인가?
-- 1줄 완성 후 vs 2줄 완성 후 vs 더 기다리기
-- 입력: resource_tier, goal_id, progress, budget_g, budget_l, tier_counts(5), opt_max_tier(12)
-- 출력: best_action (분류)
-"""
+#!/usr/bin/env python3
+"""Train an MLP to imitate the MCTS representative best-action policy.
 
-import pandas as pd
+This is a first policy-distillation baseline, not a proof of optimal play.
+Rows from one (resource_tier, goal_id, biscuit_id) episode are kept in one split.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import glob
+import json
+import os
+import random
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
-from torch.utils.data import Dataset, DataLoader
-from sklearn.model_selection import GroupShuffleSplit
-from sklearn.preprocessing import LabelEncoder
-import glob
-import os
+from sklearn.metrics import (
+    accuracy_score, balanced_accuracy_score, classification_report,
+    confusion_matrix, f1_score,
+)
+from sklearn.preprocessing import StandardScaler
+from torch.utils.data import DataLoader, TensorDataset
 
-# ── 설정 ─────────────────────────────────────────────────────────────────────
-CSV_DIR   = "."          # CSV 파일 위치 (현재 디렉터리)
-BATCH     = 512
-EPOCHS    = 50
-LR        = 1e-3
-HIDDEN    = [256, 128, 64]
-SEED      = 42
-DEVICE    = "cuda" if torch.cuda.is_available() else "cpu"
-
-torch.manual_seed(SEED)
-np.random.seed(SEED)
-
-# ── CSV 로드 ──────────────────────────────────────────────────────────────────
-def load_csvs(csv_dir: str) -> pd.DataFrame:
-    files = glob.glob(os.path.join(csv_dir, "biscuit_tier_*.csv"))
-    if not files:
-        raise FileNotFoundError(f"CSV 없음: {csv_dir}/biscuit_tier_*.csv")
-    dfs = []
-    for f in files:
-        try:
-            dfs.append(pd.read_csv(f))
-        except Exception as e:
-            print(f"  skip {f}: {e}")
-    df = pd.concat(dfs, ignore_index=True)
-    print(f"총 {len(df):,}행 로드 ({len(files)}개 파일)")
-    return df
-
-# ── 전처리 ────────────────────────────────────────────────────────────────────
 FEATURE_COLS = [
-    "resource_tier",
-    "goal_id",
-    "state_progress_mean",
-    "state_matched_mean",
-    "state_bg_mean",
-    "state_bl_mean",
+    "resource_tier", "goal_id", "state_progress_mean",
+    "state_matched_mean", "state_bg_mean", "state_bl_mean",
     "state_score_mean",
 ]
-
 TARGET_COL = "best_action"
+GROUP_COLS = ["resource_tier", "goal_id", "biscuit_id"]
+LABELS = [0, 1, 2, 3, 4, 5]
 
-def preprocess(df: pd.DataFrame):
-    feat_cols = FEATURE_COLS
-    required = feat_cols + [TARGET_COL, "goal_id", "resource_tier", "biscuit_id", "state_samples"]
-    missing = [c for c in required if c not in df.columns]
-    if missing:
-        raise ValueError(f"컬럼 없음: {missing}")
 
-    # 종료 레코드는 의사결정 행동 분류의 학습 대상에서 제외한다.
-    df = df.dropna(subset=required).copy()
-    df = df[df["state_samples"] > 0]
-    if "terminal_reason" in df.columns:
-        df = df[df["terminal_reason"] == 0]
-    df[TARGET_COL] = pd.to_numeric(df[TARGET_COL], errors="coerce")
-    df = df[df[TARGET_COL].between(0, 5)].dropna(subset=feat_cols + [TARGET_COL]).copy()
-
-    # 동일 biscuit episode의 decision row가 양쪽 split에 섞이는 누수를 차단한다.
-    groups = (df["resource_tier"].astype(str) + ":" +
-              df["goal_id"].astype(str) + ":" +
-              df["biscuit_id"].astype(str)).values
-
-    X = df[feat_cols].astype(np.float32).values
-    y_raw = df[TARGET_COL].astype(int).values
-
-    # 레이블 인코딩
-    le = LabelEncoder()
-    y = le.fit_transform(y_raw)
-
-    print(f"클래스: {le.classes_} ({len(le.classes_)}개)")
-    print(f"샘플 수: {len(X):,}  피처: {X.shape[1]}")
-    return X, y, le, feat_cols, groups
-
-# ── Dataset ───────────────────────────────────────────────────────────────────
-class BiscuitDataset(Dataset):
-    def __init__(self, X, y):
-        self.X = torch.tensor(X, dtype=torch.float32)
-        self.y = torch.tensor(y, dtype=torch.long)
-
-    def __len__(self):
-        return len(self.y)
-
-    def __getitem__(self, i):
-        return self.X[i], self.y[i]
-
-# ── 모델 ──────────────────────────────────────────────────────────────────────
 class MLP(nn.Module):
-    def __init__(self, in_dim: int, hidden: list, n_class: int, dropout=0.2):
+    def __init__(self, in_dim: int, n_classes: int):
         super().__init__()
-        layers = []
-        prev = in_dim
-        for h in hidden:
-            layers += [nn.Linear(prev, h), nn.BatchNorm1d(h), nn.ReLU(), nn.Dropout(dropout)]
-            prev = h
-        layers.append(nn.Linear(prev, n_class))
-        self.net = nn.Sequential(*layers)
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, 256), nn.BatchNorm1d(256), nn.ReLU(), nn.Dropout(.2),
+            nn.Linear(256, 128), nn.BatchNorm1d(128), nn.ReLU(), nn.Dropout(.2),
+            nn.Linear(128, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(.2),
+            nn.Linear(64, n_classes),
+        )
 
     def forward(self, x):
         return self.net(x)
 
-# ── 학습 루프 ─────────────────────────────────────────────────────────────────
-def train(model, loader, opt, criterion):
-    model.train()
-    total_loss, correct, n = 0.0, 0, 0
-    for xb, yb in loader:
-        xb, yb = xb.to(DEVICE), yb.to(DEVICE)
-        pred = model(xb)
-        loss = criterion(pred, yb)
-        opt.zero_grad(); loss.backward(); opt.step()
-        total_loss += loss.item() * len(yb)
-        correct += (pred.argmax(1) == yb).sum().item()
-        n += len(yb)
-    return total_loss / n, correct / n
 
-@torch.no_grad()
-def evaluate(model, loader, criterion):
-    model.eval()
-    total_loss, correct, n = 0.0, 0, 0
-    for xb, yb in loader:
-        xb, yb = xb.to(DEVICE), yb.to(DEVICE)
-        pred = model(xb)
-        total_loss += criterion(pred, yb).item() * len(yb)
-        correct += (pred.argmax(1) == yb).sum().item()
-        n += len(yb)
-    return total_loss / n, correct / n
+def split_for_episode(df: pd.DataFrame) -> np.ndarray:
+    # Stable hash: every decision row in the same episode receives the same split.
+    keys = df[GROUP_COLS].astype("string").fillna("NA").agg("|".join, axis=1)
+    h = pd.util.hash_pandas_object(keys, index=False).to_numpy(dtype=np.uint64) % 100
+    return np.where(h < 80, 0, np.where(h < 90, 1, 2))
 
-# ── 메인 ──────────────────────────────────────────────────────────────────────
+
+def load_data(csv_dir: Path, max_rows_per_file: int, seed: int):
+    files = sorted(glob.glob(str(csv_dir / "biscuit_tier_*_goal_*_merged.csv")))
+    if len(files) != 50:
+        raise RuntimeError(f"Expected exactly 50 merged CSVs (5 tiers x 10 goals), found {len(files)}")
+    required = FEATURE_COLS + [TARGET_COL, *GROUP_COLS, "state_samples", "terminal_reason"]
+    per_file = []
+    rng = np.random.default_rng(seed)
+
+    for filename in files:
+        kept = []
+        seen = 0
+        for chunk in pd.read_csv(filename, usecols=lambda c: c in required, chunksize=100_000):
+            missing = sorted(set(required) - set(chunk.columns))
+            if missing:
+                raise ValueError(f"{filename}: missing columns {missing}")
+            chunk = chunk.dropna(subset=required).copy()
+            for col in required:
+                chunk[col] = pd.to_numeric(chunk[col], errors="coerce")
+            chunk = chunk.replace([np.inf, -np.inf], np.nan).dropna(subset=required)
+            chunk = chunk[
+                (chunk["state_samples"] > 0)
+                & (chunk["terminal_reason"] == 0)
+                & chunk[TARGET_COL].isin(LABELS)
+            ]
+            if chunk.empty:
+                continue
+            # Reservoir sample rows; duplicates are deliberately retained.
+            for row in chunk.itertuples(index=False, name=None):
+                seen += 1
+                if len(kept) < max_rows_per_file:
+                    kept.append(row)
+                else:
+                    j = int(rng.integers(0, seen))
+                    if j < max_rows_per_file:
+                        kept[j] = row
+        if not kept:
+            raise RuntimeError(f"{filename}: no eligible decision rows")
+        frame = pd.DataFrame(kept, columns=required)
+        # Validate that file contents agree with its filename.
+        import re
+        m = re.search(r"biscuit_tier_(\d+)_goal_(\d+)_merged\.csv$", filename)
+        expected_tier, expected_goal = int(m.group(1)), int(m.group(2))
+        if not (frame["resource_tier"] == expected_tier).all() or not (frame["goal_id"] == expected_goal).all():
+            raise ValueError(f"{filename}: resource_tier/goal_id does not match filename")
+        per_file.append(frame)
+        print(f"{Path(filename).name}: retained {len(frame):,} / eligible rows seen {seen:,}")
+
+    data = pd.concat(per_file, ignore_index=True)
+    data[TARGET_COL] = data[TARGET_COL].astype(int)
+    data["resource_tier"] = data["resource_tier"].astype(int)
+    data["goal_id"] = data["goal_id"].astype(int)
+    data["biscuit_id"] = data["biscuit_id"].astype(int)
+
+    split = split_for_episode(data)
+    parts = [data.loc[split == i].copy() for i in range(3)]
+    for name, part in zip(("train", "validation", "test"), parts):
+        if part.empty:
+            raise RuntimeError(f"{name} split is empty")
+        absent = sorted(set(LABELS) - set(part[TARGET_COL].unique()))
+        print(f"{name}: {len(part):,} rows, {part[GROUP_COLS].drop_duplicates().shape[0]:,} episodes, "
+              f"classes={sorted(part[TARGET_COL].unique().tolist())}")
+        if absent:
+            print(f"WARNING: {name} split lacks action classes {absent}")
+    return parts
+
+
+def make_loader(x, y, batch, shuffle):
+    ds = TensorDataset(torch.tensor(x, dtype=torch.float32), torch.tensor(y, dtype=torch.long))
+    return DataLoader(ds, batch_size=batch, shuffle=shuffle, num_workers=0,
+                      drop_last=shuffle and len(ds) > batch)
+
+
 def main():
-    print(f"Device: {DEVICE}")
+    p = argparse.ArgumentParser()
+    p.add_argument("--csv-dir", default="merged", type=Path)
+    p.add_argument("--output-dir", default="training_output", type=Path)
+    p.add_argument("--max-rows-per-file", type=int, default=20000,
+                   help="Reservoir sample cap per merged CSV; set 0 to retain all eligible rows")
+    p.add_argument("--epochs", type=int, default=50)
+    p.add_argument("--batch-size", type=int, default=512)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--patience", type=int, default=8)
+    args = p.parse_args()
+    if args.max_rows_per_file < 0 or args.epochs < 1 or args.batch_size < 2 or args.patience < 1:
+        p.error("invalid training parameters")
 
-    # 1. 데이터
-    df = load_csvs(CSV_DIR)
-    X, y, le, feat_cols, groups = preprocess(df)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device: {device}")
 
-    splitter = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED)
-    train_idx, test_idx = next(splitter.split(X, y, groups))
-    X_tr, X_te = X[train_idx], X[test_idx]
-    y_tr, y_te = y[train_idx], y[test_idx]
-    tr_loader = DataLoader(BiscuitDataset(X_tr, y_tr), batch_size=BATCH, shuffle=True)
-    te_loader = DataLoader(BiscuitDataset(X_te, y_te), batch_size=BATCH)
+    train_df, val_df, test_df = load_data(args.csv_dir, args.max_rows_per_file or 2**63-1, args.seed)
+    x_train = train_df[FEATURE_COLS].to_numpy(dtype=np.float32)
+    x_val = val_df[FEATURE_COLS].to_numpy(dtype=np.float32)
+    x_test = test_df[FEATURE_COLS].to_numpy(dtype=np.float32)
+    y_train = train_df[TARGET_COL].to_numpy(dtype=np.int64)
+    y_val = val_df[TARGET_COL].to_numpy(dtype=np.int64)
+    y_test = test_df[TARGET_COL].to_numpy(dtype=np.int64)
 
-    # 2. 모델
-    model = MLP(X.shape[1], HIDDEN, len(le.classes_)).to(DEVICE)
-    opt = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=1e-4)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=EPOCHS)
-    criterion = nn.CrossEntropyLoss()
+    scaler = StandardScaler()
+    x_train = scaler.fit_transform(x_train).astype(np.float32)
+    x_val = scaler.transform(x_val).astype(np.float32)
+    x_test = scaler.transform(x_test).astype(np.float32)
+    # Keep class indices fixed to the engine action IDs 0..5.
+    train_loader = make_loader(x_train, y_train, args.batch_size, True)
+    val_loader = make_loader(x_val, y_val, args.batch_size, False)
+    test_loader = make_loader(x_test, y_test, args.batch_size, False)
 
-    # 3. 학습
-    best_acc, best_state = 0.0, None
-    for epoch in range(1, EPOCHS + 1):
-        tr_loss, tr_acc = train(model, tr_loader, opt, criterion)
-        va_loss, va_acc = evaluate(model, te_loader, criterion)
-        scheduler.step()
+    model = MLP(len(FEATURE_COLS), len(LABELS)).to(device)
+    counts = np.bincount(y_train, minlength=len(LABELS)).astype(np.float32)
+    weights = np.zeros_like(counts)
+    present = counts > 0
+    weights[present] = counts[present].sum() / (present.sum() * counts[present])
+    criterion = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32, device=device))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
 
-        if va_acc > best_acc:
-            best_acc = va_acc
-            best_state = {k: v.clone() for k, v in model.state_dict().items()}
-
-        if epoch % 5 == 0 or epoch == 1:
-            print(f"Epoch {epoch:3d} | "
-                  f"train loss {tr_loss:.4f} acc {tr_acc:.4f} | "
-                  f"val loss {va_loss:.4f} acc {va_acc:.4f}")
-
-    # 4. 최종 평가
-    model.load_state_dict(best_state)
-    _, test_acc = evaluate(model, te_loader, criterion)
-    print(f"\n✅ Best val acc: {best_acc:.4f}  |  Test acc: {test_acc:.4f}")
-
-    # 5. 피처 중요도 (permutation importance 간이)
-    print("\n── 피처 중요도 (permutation) ──")
-    model.eval()
-    X_te_t = torch.tensor(X_te, dtype=torch.float32).to(DEVICE)
-    y_te_t = torch.tensor(y_te, dtype=torch.long).to(DEVICE)
-    with torch.no_grad():
-        base_acc = (model(X_te_t).argmax(1) == y_te_t).float().mean().item()
-
-    importances = []
-    for i, col in enumerate(feat_cols):
-        X_perm = X_te_t.clone()
-        idx = torch.randperm(X_perm.shape[0])
-        X_perm[:, i] = X_perm[idx, i]
+    best_loss, best_state, stale = float("inf"), None, 0
+    history = []
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        losses = []
+        for xb, yb in train_loader:
+            xb, yb = xb.to(device), yb.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            loss = criterion(model(xb), yb)
+            loss.backward()
+            optimizer.step()
+            losses.append(loss.item())
+        model.eval()
+        val_losses = []
         with torch.no_grad():
-            perm_acc = (model(X_perm).argmax(1) == y_te_t).float().mean().item()
-        importances.append((col, base_acc - perm_acc))
+            for xb, yb in val_loader:
+                val_losses.append(criterion(model(xb.to(device)), yb.to(device)).item())
+        val_loss = float(np.mean(val_losses))
+        scheduler.step()
+        history.append({"epoch": epoch, "train_loss": float(np.mean(losses)), "val_loss": val_loss})
+        print(f"epoch {epoch:02d}/{args.epochs} train_loss={np.mean(losses):.5f} val_loss={val_loss:.5f}")
+        if val_loss < best_loss:
+            best_loss, best_state, stale = val_loss, copy.deepcopy(model.state_dict()), 0
+        else:
+            stale += 1
+            if stale >= args.patience:
+                print("Early stopping")
+                break
 
-    importances.sort(key=lambda x: -x[1])
-    for col, drop in importances:
-        print(f"  {col:<20s} {drop:+.4f}")
+    if best_state is None:
+        raise RuntimeError("No model checkpoint was selected")
+    model.load_state_dict(best_state)
+    model.eval()
+    predictions = []
+    with torch.no_grad():
+        for xb, _ in test_loader:
+            predictions.extend(model(xb.to(device)).argmax(1).cpu().numpy().tolist())
+    pred = np.asarray(predictions, dtype=np.int64)
+    metrics = {
+        "test_rows": int(len(y_test)),
+        "accuracy": float(accuracy_score(y_test, pred)),
+        "balanced_accuracy": float(balanced_accuracy_score(y_test, pred)),
+        "macro_f1": float(f1_score(y_test, pred, labels=LABELS, average="macro", zero_division=0)),
+        "class_report": classification_report(y_test, pred, labels=LABELS, output_dict=True, zero_division=0),
+        "confusion_matrix": confusion_matrix(y_test, pred, labels=LABELS).tolist(),
+        "action_ids": LABELS,
+        "feature_columns": FEATURE_COLS,
+        "best_validation_loss": best_loss,
+    }
 
-    # 6. 저장
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     torch.save({
-        "model_state": best_state,
-        "label_encoder_classes": le.classes_,
-        "feat_cols": feat_cols,
-        "hidden": HIDDEN,
-        "test_acc": test_acc,
-    }, "q1_classifier.pt")
-    print("\n모델 저장: q1_classifier.pt")
+        "model_state": best_state, "feature_columns": FEATURE_COLS,
+        "action_ids": LABELS, "hidden": [256, 128, 64],
+        "scaler_mean": scaler.mean_.tolist(), "scaler_scale": scaler.scale_.tolist(),
+        "metrics": metrics, "seed": args.seed,
+    }, args.output_dir / "policy_mlp.pt")
+    (args.output_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    pd.DataFrame(history).to_csv(args.output_dir / "training_history.csv", index=False)
+    pd.DataFrame(metrics["confusion_matrix"], index=LABELS, columns=LABELS).to_csv(
+        args.output_dir / "confusion_matrix.csv", index_label="actual_action")
+    print(json.dumps({k: v for k, v in metrics.items() if k != "class_report"}, indent=2))
+    print(f"Saved model and metrics to {args.output_dir}")
+
 
 if __name__ == "__main__":
     main()
