@@ -60,7 +60,7 @@ def load_data(csv_dir: Path, max_rows_per_file: int, seed: int):
     files = sorted(glob.glob(str(csv_dir / "biscuit_tier_*_goal_*_merged.csv")))
     if len(files) != 50:
         raise RuntimeError(f"Expected exactly 50 merged CSVs (5 tiers x 10 goals), found {len(files)}")
-    required = FEATURE_COLS + [TARGET_COL, *GROUP_COLS, "state_samples", "terminal_reason"]
+    required = list(dict.fromkeys(FEATURE_COLS + [TARGET_COL, *GROUP_COLS, "state_samples", "terminal_reason"]))
     per_file = []
     rng = np.random.default_rng(seed)
 
