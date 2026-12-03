@@ -226,8 +226,9 @@ def main():
     parser.add_argument("--chunksize", type=int, default=50000)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--num-threads", type=int, default=2)
+    parser.add_argument("--patience", type=int, default=8)
     args = parser.parse_args()
-    if args.epochs < 1 or args.batch_size < 2 or args.chunksize < 1 or args.num_threads < 1:
+    if args.epochs < 1 or args.batch_size < 2 or args.chunksize < 1 or args.num_threads < 1 or args.patience < 1:
         parser.error("epochs/chunksize/num-threads > 0 and batch-size >= 2 required")
 
     seed_all(args.seed)
@@ -297,6 +298,8 @@ def main():
         loss_fn = nn.CrossEntropyLoss()
         best_f1 = -1.0
         best_state = None
+        best_epoch = 0
+        stale_epochs = 0
         history = []
 
         for epoch in range(1, args.epochs + 1):
@@ -327,7 +330,11 @@ def main():
             })
             if val_f1 > best_f1:
                 best_f1 = float(val_f1)
+                best_epoch = epoch
+                stale_epochs = 0
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            else:
+                stale_epochs += 1
 
             # Persist progress after every epoch, so a cancelled run still leaves diagnostics.
             pd.DataFrame(history).to_csv(args.output_dir / "training_history.csv", index=False)
@@ -342,6 +349,9 @@ def main():
                 f"best={best_f1:.4f} seconds={time.time()-epoch_start:.1f}",
                 flush=True,
             )
+            if stale_epochs >= args.patience:
+                print(f"Early stopping: validation macro-F1 did not improve for {args.patience} epochs.", flush=True)
+                break
 
         if best_state is None:
             raise RuntimeError("No validation checkpoint selected")
@@ -361,6 +371,7 @@ def main():
                 labels=np.arange(len(classes)), zero_division=0,
             )),
             "best_validation_macro_f1": best_f1,
+            "best_epoch": best_epoch,
             "classification_report": report,
             "confusion_matrix": matrix.tolist(),
             "split_rows": {
