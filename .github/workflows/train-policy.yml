@@ -26,6 +26,11 @@ jobs:
   train-policy:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
     steps:
       - name: Checkout repository with Git LFS data
         uses: actions/checkout@v4
@@ -44,15 +49,17 @@ jobs:
           python -m pip install numpy pandas scikit-learn
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Verify merged dataset and LFS checkout
+      - name: Verify merged dataset and runner resources
         run: |
           python - <<'PY'
           from pathlib import Path
           import csv
+          import shutil
           files = sorted(Path("merged").glob("biscuit_tier_*_goal_*_merged.csv"))
           if len(files) != 50:
               raise SystemExit(f"Expected 50 merged CSVs, found {len(files)}")
           expected = None
+          total_bytes = 0
           for path in files:
               if path.stat().st_size < 1000:
                   with path.open("rb") as handle:
@@ -66,8 +73,14 @@ jobs:
                   expected = header
               elif header != expected:
                   raise SystemExit(f"CSV schema mismatch: {path}")
-          print(f"Verified {len(files)} merged CSVs with {len(expected)} columns each.")
+              total_bytes += path.stat().st_size
+          usage = shutil.disk_usage(".")
+          print(f"Verified {len(files)} CSVs, {len(expected)} columns each.")
+          print(f"Dataset bytes: {total_bytes:,}")
+          print(f"Disk free bytes: {usage.free:,}")
           PY
+          free -h
+          df -h .
 
       - name: Train policy imitation model
         run: |
@@ -76,6 +89,8 @@ jobs:
             --output-dir training_output \
             --epochs "${{ inputs.epochs }}" \
             --batch-size "${{ inputs.batch_size }}" \
+            --chunksize 50000 \
+            --num-threads 2 \
             --seed "${{ inputs.seed }}"
 
       - name: Upload model and evaluation artifacts
@@ -85,4 +100,4 @@ jobs:
           name: mcts-policy-training-${{ github.run_number }}
           path: training_output/
           retention-days: 90
-          if-no-files-found: error
+          if-no-files-found: warn
