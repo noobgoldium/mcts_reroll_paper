@@ -1,6 +1,10 @@
 name: Train MCTS Policy Network
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/train-policy.yml"
   workflow_dispatch:
     inputs:
       epochs:
@@ -87,11 +91,12 @@ jobs:
           python q1_classifier.py \
             --csv-dir merged \
             --output-dir training_output \
-            --epochs "${{ inputs.epochs }}" \
-            --batch-size "${{ inputs.batch_size }}" \
+            --epochs "${{ inputs.epochs || '50' }}" \
+            --batch-size "${{ inputs.batch_size || '512' }}" \
             --chunksize 50000 \
             --num-threads 2 \
-            --seed "${{ inputs.seed }}"
+            --patience 8 \
+            --seed "${{ inputs.seed || '42' }}"
 
       - name: Upload model and evaluation artifacts
         if: always()
