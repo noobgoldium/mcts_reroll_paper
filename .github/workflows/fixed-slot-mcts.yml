@@ -29,7 +29,7 @@ on:
         default: "500"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   plan:
@@ -163,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: feat/fixed-slot-mcts-dataset
+          ref: main
       - uses: actions/download-artifact@v4
         with:
           pattern: "*-t${{ inputs.tier }}-g*-b*"
@@ -175,6 +175,17 @@ jobs:
             --input-dir chunks --output-dir merged \
             --tier "${{ inputs.tier }}" --goals "${{ inputs.goals }}" \
             --chunks "${{ inputs.chunks }}" --chunk-size "${{ inputs.chunk_size }}"
+      - name: Commit merged CSVs to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add merged/*.csv
+          if git diff --cached --quiet; then
+            echo "No merged CSV changes to commit."
+          else
+            git commit -m "Add merged fixed-slot datasets for tier ${{ inputs.tier }}"
+            git push origin HEAD:main
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: initial-match-policy-comparison-t${{ inputs.tier }}
