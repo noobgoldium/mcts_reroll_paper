@@ -16,9 +16,9 @@ def parse_int_list(value: str) -> list[int]:
 
 
 def merge_goal(input_dir: Path, output_dir: Path, tier: int, goal: int,
-               fixed_slots: int, chunks: list[int], chunk_size: int,
+               chunks: list[int], chunk_size: int,
                expected_header: list[str] | None) -> tuple[int, list[str]]:
-    output = output_dir / f"fixed{fixed_slots}_tier_{tier}_goal_{goal}_merged.csv"
+    output = output_dir / f"fixedmixed_tier_{tier}_goal_{goal}_merged.csv"
     temp = output.with_name(output.name + ".tmp")
     total_rows = 0
 
@@ -26,7 +26,7 @@ def merge_goal(input_dir: Path, output_dir: Path, tier: int, goal: int,
         with temp.open("w", newline="", encoding="utf-8") as out:
             writer = None
             for chunk in chunks:
-                path = input_dir / f"fixed{fixed_slots}_tier_{tier}_goal_{goal}_chunk_{chunk}.csv"
+                path = input_dir / f"fixedmixed_tier_{tier}_goal_{goal}_chunk_{chunk}.csv"
                 if not path.is_file() or path.stat().st_size == 0:
                     raise SystemExit(f"Missing or empty chunk CSV: {path}")
 
@@ -66,8 +66,8 @@ def merge_goal(input_dir: Path, output_dir: Path, tier: int, goal: int,
                             raise SystemExit(f"Wrong tier/goal in {path}")
                         if not start_id <= biscuit_id < end_id:
                             raise SystemExit(f"biscuit_id {biscuit_id} outside chunk range in {path}")
-                        if mask.bit_count() != fixed_slots or mask >= 16 or mask < 0:
-                            raise SystemExit(f"Invalid fixed_slot_mask={mask} for {fixed_slots} fixed slots in {path}")
+                        if mask.bit_count() not in (1, 2) or mask >= 16 or mask < 0:
+                            raise SystemExit(f"Invalid fixed_slot_mask={mask}; expected one or two fixed slots in {path}")
 
                         state = tuple(
                             (int(row[f"slot{i}_opt_idx"]), float(row[f"slot{i}_value"]))
@@ -106,8 +106,7 @@ def main() -> None:
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--tier", type=int, required=True)
-    parser.add_argument("--fixed-slots", type=int, choices=(1, 2), required=True)
-    parser.add_argument("--goals", type=parse_int_list, required=True)
+        parser.add_argument("--goals", type=parse_int_list, required=True)
     parser.add_argument("--chunks", type=parse_int_list, required=True)
     parser.add_argument("--chunk-size", type=int, required=True)
     args = parser.parse_args()
@@ -121,10 +120,10 @@ def main() -> None:
     for goal in args.goals:
         rows, expected_header = merge_goal(
             args.input_dir, args.output_dir, args.tier, goal,
-            args.fixed_slots, args.chunks, args.chunk_size, expected_header,
+            args.chunks, args.chunk_size, expected_header,
         )
         total_rows += rows
-        print(f"Validated fixed_slots={args.fixed_slots}, tier={args.tier}, goal={goal}: {rows} rows")
+        print(f"Validated mixed 1/2 fixed slots, tier={args.tier}, goal={goal}: {rows} rows")
 
     print(f"Merged {len(args.goals) * len(args.chunks)} chunks; {total_rows} observations retained.")
 
