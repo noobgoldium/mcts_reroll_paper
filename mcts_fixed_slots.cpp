@@ -566,7 +566,7 @@ struct MCTSTree {
                 is_action_legal(b, bg, bl, goal, ACTION_GENERAL, fixed_slot_mask);
             for (int a = ACTION_LIGHT_FIRST; a <= ACTION_LIGHT_LAST; ++a)
                 has_legal_continue = has_legal_continue ||
-                    is_action_legal(b, bg, bl, goal, a);
+                    is_action_legal(b, bg, bl, goal, a, fixed_slot_mask);
             if (!has_legal_continue) {
                 Record terminal;
                 fill_state_record(terminal, b, bg, bl, depth + 1, 2);
@@ -1304,6 +1304,7 @@ int main(int argc, char* argv[]) {
             cfg.max_rollout = TIERS[ti].bg + TIERS[ti].bl;
             cfg.n_starts = n_starts;
             cfg.n_sim = n_sim;
+            cfg.fixed_slots = fixed_slots;
             cfg.seed = base_seed;
             cfg.id_start = id_start;
             cfg.id_end = id_end;
