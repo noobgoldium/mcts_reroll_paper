@@ -3,12 +3,6 @@ name: Fixed-Slot MCTS Dataset
 on:
   workflow_dispatch:
     inputs:
-      fixed_slots:
-        description: "완성 상태로 고정할 슬롯 수"
-        type: choice
-        options: ["1", "2"]
-        required: true
-        default: "1"
       tier:
         description: "자원 티어 (0~4)"
         required: true
@@ -46,7 +40,6 @@ jobs:
       - name: Build matrix
         id: mk
         env:
-          FIXED_SLOTS: ${{ inputs.fixed_slots }}
           TIER: ${{ inputs.tier }}
           GOALS: ${{ inputs.goals }}
           CHUNKS: ${{ inputs.chunks }}
@@ -56,14 +49,12 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
-          fixed_slots = int(os.environ["FIXED_SLOTS"])
           tier = int(os.environ["TIER"])
           goals = [int(x.strip()) for x in os.environ["GOALS"].split(",") if x.strip()]
           chunks = [int(x.strip()) for x in os.environ["CHUNKS"].split(",") if x.strip()]
           chunk_size = int(os.environ["CHUNK_SIZE"])
           seed = int(os.environ["SEED"])
           n_sim = int(os.environ["N_SIM"])
-          assert fixed_slots in (1, 2)
           assert 0 <= tier <= 4
           assert goals and all(0 <= g <= 9 for g in goals)
           assert chunks and all(c >= 0 for c in chunks) and len(set(chunks)) == len(chunks)
@@ -81,10 +72,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     concurrency:
-      group: fixed-mcts-${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
+      group: fixed-mcts-mixed-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
       cancel-in-progress: false
     env:
-      FIXED_SLOTS: ${{ inputs.fixed_slots }}
       TIER: ${{ inputs.tier }}
       GOAL: ${{ matrix.goal }}
       CHUNK: ${{ matrix.chunk }}
@@ -94,6 +84,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: feat/fixed-slot-mcts-dataset
 
       - name: Repair Ubuntu mirrors and install GCC 14
         run: |
@@ -143,21 +135,23 @@ jobs:
           ./mcts_fixed_slots \
             --tier "$TIER" --goal "$GOAL" \
             --id_start 0 --id_end 1 --n_starts 1 \
-            --n_sim 20 --fixed_slots "$FIXED_SLOTS" \
+            --n_sim 20 --fixed_slots 3 \
             --seed "$SEED" --out smoke.csv
           python3 - <<'PY'
           import csv, os
           with open("smoke.csv", newline="") as f:
               rows = list(csv.DictReader(f))
           assert rows, "smoke test produced no decision rows"
-          expected = int(os.environ["FIXED_SLOTS"])
+          masks = {int(row["fixed_slot_mask"]) for row in rows}
+          assert masks and all(mask.bit_count() in (1, 2) for mask in masks)
           for row in rows:
               mask = int(row["fixed_slot_mask"])
-              assert mask.bit_count() == expected
               for i in range(4):
                   if mask & (1 << i):
                       assert int(row[f"slot{i}_matched"]) == 1
-          print(f"Smoke test passed: {len(rows)} rows, {expected} locked slot(s).")
+          assert any(mask.bit_count() == 1 for mask in masks)
+          assert any(mask.bit_count() == 2 for mask in masks)
+          print(f"Smoke test passed: {len(rows)} rows; mixed 1/2 fixed slots.")
           PY
           rm smoke.csv
 
@@ -170,9 +164,9 @@ jobs:
           timeout --signal=TERM --kill-after=5m 120m ./mcts_fixed_slots \
             --tier "$TIER" --goal "$GOAL" \
             --id_start "$ID_START" --id_end "$ID_END" --n_starts "$ID_END" \
-            --n_sim "$N_SIM" --fixed_slots "$FIXED_SLOTS" \
+            --n_sim "$N_SIM" --fixed_slots 3 \
             --seed "$SEED" \
-            --out "out/fixed${FIXED_SLOTS}_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
+            --out "out/fixedmixed_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
           rc=$?
           set -e
           echo "engine exit code: $rc"
@@ -182,7 +176,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fixed${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
+          name: fixedmixed-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
           path: out/*.csv
           retention-days: 90
           if-no-files-found: ignore
@@ -197,7 +191,7 @@ jobs:
       - name: Download fixed-slot chunk artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: fixed${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g*-c*
+          pattern: fixedmixed-t${{ inputs.tier }}-g*-c*
           path: chunks
           merge-multiple: true
 
@@ -206,7 +200,6 @@ jobs:
           python3 merge_fixed_slot_chunks.py \
             --input-dir chunks --output-dir merged \
             --tier "${{ inputs.tier }}" \
-            --fixed-slots "${{ inputs.fixed_slots }}" \
             --goals "${{ inputs.goals }}" \
             --chunks "${{ inputs.chunks }}" \
             --chunk-size "${{ inputs.chunk_size }}"
@@ -214,7 +207,7 @@ jobs:
       - name: Upload merged fixed-slot datasets
         uses: actions/upload-artifact@v4
         with:
-          name: fixed${{ inputs.fixed_slots }}-merged-t${{ inputs.tier }}
-          path: merged/fixed*_tier_*_merged.csv
+          name: fixedmixed-merged-t${{ inputs.tier }}
+          path: merged/fixedmixed_tier_*_merged.csv
           retention-days: 90
           if-no-files-found: error
