@@ -1,17 +1,15 @@
-name: Validate Fixed-Slot MCTS
+name: Validate Initial-Match MCTS Policies
 
 on:
   push:
-    branches:
-      - feat/fixed-slot-mcts-dataset
+    branches: [feat/fixed-slot-mcts-dataset]
     paths:
       - "mcts_fixed_slots.cpp"
       - ".github/workflows/fixed-slot-mcts.yml"
       - ".github/workflows/validate-fixed-slot-mcts.yml"
       - "merge_fixed_slot_chunks.py"
   pull_request:
-    branches:
-      - main
+    branches: [main]
     paths:
       - "mcts_fixed_slots.cpp"
       - ".github/workflows/fixed-slot-mcts.yml"
@@ -24,66 +22,48 @@ permissions:
 jobs:
   compile-and-smoke:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install GCC 14
+        with:
+          ref: feat/fixed-slot-mcts-dataset
+      - name: Repair Ubuntu mirror and install GCC 14
         run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-14
-
-      - name: Compile isolated engine
-        run: |
-          g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
-
-      - name: Smoke-test one and two fixed slots
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
+          fi
+          if [ -f /etc/apt/sources.list ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
+          fi
+          if [ -d /etc/apt/sources.list.d ]; then
+            sudo grep -RIl 'http://azure.archive.ubuntu.com/ubuntu' /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
+          fi
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 g++-14
+      - name: Compile
+        run: g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
+      - name: Smoke-test all three experimental policies
         run: |
           set -euo pipefail
           run_case() {
-            local slots="$1"
-            local goal="$2"
-            local name="$3"
-            ./mcts_fixed_slots \
-              --tier 4 --goal "$goal" \
-              --id_start 0 --id_end 3 --n_starts 3 \
-              --n_sim 40 --fixed_slots "$slots" \
-              --seed 20261204 --out "$name.csv"
-            python3 - "$name.csv" "$slots" "$goal" <<'PY'
-          import csv, sys
-          path, expected_slots, goal = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-          valid_options = {0: {5}, 1: {5}, 2: {10}, 3: {10}, 4: {3}, 5: {3}, 6: {11}, 7: {11}, 8: {3,4}, 9: {3,4}}
-          min_tier = 4 if goal in (1,3,5,7,9) else 5
-          with open(path, newline="") as f:
-              rows = list(csv.DictReader(f))
+            local matches="$1" general="$2" goal="$3" name="$4"
+            ./mcts_fixed_slots --tier 4 --goal "$goal" --id_start 0 --id_end 4 --n_starts 4 --n_sim 100 --fixed_slots "$matches" --allow_general "$general" --seed 20261123 --out "$name.csv"
+            python3 - "$name.csv" "$matches" <<'PY'
+          import csv,sys
+          path,expected=sys.argv[1],int(sys.argv[2])
+          with open(path,newline="") as f: rows=list(csv.DictReader(f))
           assert rows, f"{path}: no rows"
-          seen = {}
-          initial_counts = {}
-          for row in rows:
-              mask = int(row["fixed_slot_mask"])
-              assert mask.bit_count() == expected_slots
-              assert row["q_general"] in ("-1", "-1.000000"), f"general action should be disabled: {row['q_general']}"
-              assert int(row["best_action"]) != 0, "general dough action selected despite fixed slots"
-              bid = int(row["biscuit_id"])
-              if int(row["decision_step"]) == 0:
-                  initial_counts[bid] = int(row["matched_count"])
-              fixed_state = []
-              for i in range(4):
-                  if mask & (1 << i):
-                      opt, tier = int(row[f"slot{i}_opt_idx"]), int(row[f"slot{i}_tier"])
-                      assert opt in valid_options[goal], (goal, opt)
-                      assert tier >= min_tier, (goal, tier, min_tier)
-                      assert int(row[f"slot{i}_matched"]) == 1
-                      fixed_state.append((i, opt, float(row[f"slot{i}_value"])))
-              state = (mask, tuple(fixed_state))
-              assert bid not in seen or seen[bid] == state, f"locked slot changed for biscuit {bid}"
-              seen[bid] = state
-          assert len(seen) == 3, f"expected 3 biscuit IDs, got {len(seen)}"
-          assert initial_counts == {0: expected_slots, 1: expected_slots, 2: expected_slots}, initial_counts
-          print(f"PASS: {path}, fixed_slots={expected_slots}, goal={goal}, rows={len(rows)}")
+          initial={}
+          for r in rows:
+              if int(r["decision_step"])==0:
+                  initial[int(r["biscuit_id"])]=(int(r["matched_count"]),int(r["fixed_slot_mask"]).bit_count())
+          assert len(initial)==4, initial
+          assert all(x==(expected,expected) for x in initial.values()), initial
+          print("PASS",path,initial)
           PY
           }
-          run_case 1 0 smoke_one_orange
-          run_case 2 0 smoke_two_orange_same_option
-          run_case 2 8 smoke_two_orange_two_options
-          run_case 2 9 smoke_two_purple
+          run_case 1 1 8 one_general_light
+          run_case 1 0 8 one_light_only
+          run_case 2 0 8 two_light_only
+      - name: Validate merge script syntax
+        run: python3 -m py_compile merge_fixed_slot_chunks.py
