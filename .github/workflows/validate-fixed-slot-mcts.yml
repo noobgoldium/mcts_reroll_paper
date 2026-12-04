@@ -83,6 +83,7 @@ jobs:
           print(f"PASS: {path}, fixed_slots={expected_slots}, goal={goal}, rows={len(rows)}")
           PY
           }
-          run_case 1 0 smoke_one_orange_single_line
-          run_case 2 8 smoke_two_orange
+          run_case 1 0 smoke_one_orange
+          run_case 2 0 smoke_two_orange_same_option
+          run_case 2 8 smoke_two_orange_two_options
           run_case 2 9 smoke_two_purple
