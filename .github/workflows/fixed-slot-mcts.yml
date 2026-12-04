@@ -1,34 +1,28 @@
-name: Fixed-Slot MCTS Dataset
+name: Initial-Match Policy Comparison
 
 on:
   workflow_dispatch:
     inputs:
-      fixed_slots:
-        description: "완성 상태로 고정할 슬롯 수"
-        type: choice
-        options: ["1", "2"]
-        required: true
-        default: "1"
       tier:
         description: "자원 티어 (0~4)"
         required: true
-        default: "4"
+        default: "0"
       goals:
-        description: "목표 ID (쉼표 구분; 1/2슬롯 고정 모두 0~9 가능)"
+        description: "목표 ID (쉼표 구분)"
         required: true
         default: "8,9"
       chunks:
-        description: "실행할 chunk ID (쉼표 구분)"
+        description: "청크 ID (쉼표 구분)"
         required: true
         default: "0,1,2,3,4,5,6,7,8,9"
       chunk_size:
-        description: "chunk 당 biscuit 수"
+        description: "청크당 biscuit 수"
         required: true
         default: "10000"
       seed:
-        description: "재현 가능한 실험 seed"
+        description: "재현 가능한 seed"
         required: true
-        default: "20261204"
+        default: "20261123"
       n_sim:
         description: "비스킷별 MCTS simulation 수"
         required: true
@@ -43,10 +37,8 @@ jobs:
     outputs:
       matrix: ${{ steps.mk.outputs.matrix }}
     steps:
-      - name: Build matrix
-        id: mk
+      - id: mk
         env:
-          FIXED_SLOTS: ${{ inputs.fixed_slots }}
           TIER: ${{ inputs.tier }}
           GOALS: ${{ inputs.goals }}
           CHUNKS: ${{ inputs.chunks }}
@@ -56,21 +48,22 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
-          fixed_slots = int(os.environ["FIXED_SLOTS"])
-          tier = int(os.environ["TIER"])
-          goals = [int(x.strip()) for x in os.environ["GOALS"].split(",") if x.strip()]
-          chunks = [int(x.strip()) for x in os.environ["CHUNKS"].split(",") if x.strip()]
-          chunk_size = int(os.environ["CHUNK_SIZE"])
-          seed = int(os.environ["SEED"])
-          n_sim = int(os.environ["N_SIM"])
-          assert fixed_slots in (1, 2)
+          tier=int(os.environ["TIER"])
+          goals=[int(x.strip()) for x in os.environ["GOALS"].split(",") if x.strip()]
+          chunks=[int(x.strip()) for x in os.environ["CHUNKS"].split(",") if x.strip()]
+          size=int(os.environ["CHUNK_SIZE"]); seed=int(os.environ["SEED"]); sims=int(os.environ["N_SIM"])
           assert 0 <= tier <= 4
           assert goals and all(0 <= g <= 9 for g in goals)
-          assert chunks and all(c >= 0 for c in chunks) and len(set(chunks)) == len(chunks)
-          assert chunk_size > 0 and n_sim > 0 and 0 <= seed <= 2**64 - 1
-          include = [{"goal": g, "chunk": c} for g in goals for c in chunks]
+          assert chunks and all(c >= 0 for c in chunks) and len(chunks)==len(set(chunks))
+          assert size > 0 and sims > 0 and 0 <= seed <= 2**64-1
+          policies=[
+            {"policy":"one_general_light","initial_matches":1,"allow_general":1},
+            {"policy":"one_light_only","initial_matches":1,"allow_general":0},
+            {"policy":"two_light_only","initial_matches":2,"allow_general":0},
+          ]
+          include=[{"goal":g,"chunk":c,**p} for p in policies for g in goals for c in chunks]
           assert len(include) <= 256
-          print("matrix=" + json.dumps({"include": include}))
+          print("matrix="+json.dumps({"include":include}))
           PY
 
   generate:
@@ -81,110 +74,75 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     concurrency:
-      group: fixed-mcts-${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
+      group: initmatch-${{ matrix.policy }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
       cancel-in-progress: false
     env:
-      FIXED_SLOTS: ${{ inputs.fixed_slots }}
       TIER: ${{ inputs.tier }}
       GOAL: ${{ matrix.goal }}
       CHUNK: ${{ matrix.chunk }}
       CHUNK_SIZE: ${{ inputs.chunk_size }}
       SEED: ${{ inputs.seed }}
       N_SIM: ${{ inputs.n_sim }}
+      POLICY: ${{ matrix.policy }}
+      INITIAL_MATCHES: ${{ matrix.initial_matches }}
+      ALLOW_GENERAL: ${{ matrix.allow_general }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: feat/fixed-slot-mcts-dataset
 
       - name: Repair Ubuntu mirrors and install GCC 14
         run: |
-          # GitHub's Ubuntu 24.04 runner may include an Azure HTTP mirror
-          # in apt-mirrors.txt. Replace it with the reachable HTTPS mirror.
           if [ -f /etc/apt/apt-mirrors.txt ]; then
-            sudo sed -i \
-              's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
-              /etc/apt/apt-mirrors.txt
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
           fi
-
-          # Also repair any direct Azure mirror entries in traditional or deb822 sources.
           if [ -f /etc/apt/sources.list ]; then
-            sudo sed -i \
-              's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
-              /etc/apt/sources.list
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
           fi
           if [ -d /etc/apt/sources.list.d ]; then
-            sudo grep -RIl 'http://azure.archive.ubuntu.com/ubuntu' /etc/apt/sources.list.d 2>/dev/null \
-              | xargs -r sudo sed -i \
-                's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
+            sudo grep -RIl 'http://azure.archive.ubuntu.com/ubuntu' /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
           fi
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 g++-14
 
-          echo "APT mirror configuration after repair:"
-          grep -RInE 'azure.archive.ubuntu.com|archive.ubuntu.com' \
-            /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null || true
+      - name: Compile isolated engine
+        run: g++-14 -O3 -march=native -flto -funroll-loops -pipe -std=c++26 -pthread mcts_fixed_slots.cpp -o mcts_fixed_slots
 
-          # Bound mirror failures so a dead endpoint cannot consume the job's runtime.
-          sudo apt-get \
-            -o Acquire::Retries=2 \
-            -o Acquire::http::Timeout=20 \
-            -o Acquire::https::Timeout=20 \
-            update
-
-          sudo apt-get install -y \
-            -o Acquire::Retries=2 \
-            -o Acquire::http::Timeout=20 \
-            -o Acquire::https::Timeout=20 \
-            g++-14
-
-      - name: Build isolated fixed-slot engine
+      - name: Smoke-test selected policy
         run: |
-          g++-14 -O3 -march=native -flto -funroll-loops -pipe -std=c++26 -pthread mcts_fixed_slots.cpp -o mcts_fixed_slots
-
-      - name: Smoke-test fixed-slot initialization and legality
-        run: |
-          ./mcts_fixed_slots \
-            --tier "$TIER" --goal "$GOAL" \
-            --id_start 0 --id_end 1 --n_starts 1 \
-            --n_sim 20 --fixed_slots "$FIXED_SLOTS" \
-            --seed "$SEED" --out smoke.csv
-          python3 - <<'PY'
-          import csv, os
-          with open("smoke.csv", newline="") as f:
-              rows = list(csv.DictReader(f))
-          assert rows, "smoke test produced no decision rows"
-          expected = int(os.environ["FIXED_SLOTS"])
-          for row in rows:
-              mask = int(row["fixed_slot_mask"])
-              assert mask.bit_count() == expected
-              for i in range(4):
-                  if mask & (1 << i):
-                      assert int(row[f"slot{i}_matched"]) == 1
-          print(f"Smoke test passed: {len(rows)} rows, {expected} locked slot(s).")
+          ./mcts_fixed_slots --tier "$TIER" --goal "$GOAL" --id_start 0 --id_end 3 --n_starts 3 --n_sim 60 --fixed_slots "$INITIAL_MATCHES" --allow_general "$ALLOW_GENERAL" --seed "$SEED" --out smoke.csv
+          python3 - "$INITIAL_MATCHES" <<'PY'
+          import csv,sys
+          expected=int(sys.argv[1])
+          with open("smoke.csv",newline="") as f: rows=list(csv.DictReader(f))
+          assert rows, "no decision rows"
+          first={}
+          for r in rows:
+              bid=int(r["biscuit_id"])
+              if int(r["decision_step"])==0:
+                  first[bid]=(int(r["matched_count"]),int(r["fixed_slot_mask"]).bit_count())
+          assert len(first)==3, first
+          assert all(m==expected and bits==expected for m,bits in first.values()), first
+          print("initial-state smoke test passed:", first)
           PY
           rm smoke.csv
 
-      - name: Run fixed-slot MCTS chunk
+      - name: Generate policy chunk
         run: |
           ID_START=$(( CHUNK * CHUNK_SIZE ))
           ID_END=$(( (CHUNK + 1) * CHUNK_SIZE ))
           mkdir -p out
-          set +e
           timeout --signal=TERM --kill-after=5m 120m ./mcts_fixed_slots \
             --tier "$TIER" --goal "$GOAL" \
             --id_start "$ID_START" --id_end "$ID_END" --n_starts "$ID_END" \
-            --n_sim "$N_SIM" --fixed_slots "$FIXED_SLOTS" \
-            --seed "$SEED" \
-            --out "out/fixed${FIXED_SLOTS}_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
-          rc=$?
-          set -e
-          echo "engine exit code: $rc"
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+            --n_sim "$N_SIM" --fixed_slots "$INITIAL_MATCHES" \
+            --allow_general "$ALLOW_GENERAL" --seed "$SEED" \
+            --out "out/exp_${POLICY}_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
 
-      - name: Upload fixed-slot chunk
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: fixed${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
+          name: ${{ matrix.policy }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
           path: out/*.csv
           retention-days: 90
           if-no-files-found: ignore
@@ -193,32 +151,23 @@ jobs:
     needs: generate
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: feat/fixed-slot-mcts-dataset
-
-      - name: Download fixed-slot chunk artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          pattern: fixed${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g*-c*
+          pattern: "*-t${{ inputs.tier }}-g*-c*"
           path: chunks
           merge-multiple: true
-
-      - name: Validate and merge fixed-slot CSV chunks
+      - name: Validate and merge all policy groups
         run: |
           python3 merge_fixed_slot_chunks.py \
             --input-dir chunks --output-dir merged \
-            --tier "${{ inputs.tier }}" \
-            --fixed-slots "${{ inputs.fixed_slots }}" \
-            --goals "${{ inputs.goals }}" \
-            --chunks "${{ inputs.chunks }}" \
-            --chunk-size "${{ inputs.chunk_size }}"
-
-      - name: Upload merged fixed-slot datasets
-        uses: actions/upload-artifact@v4
+            --tier "${{ inputs.tier }}" --goals "${{ inputs.goals }}" \
+            --chunks "${{ inputs.chunks }}" --chunk-size "${{ inputs.chunk_size }}"
+      - uses: actions/upload-artifact@v4
         with:
-          name: fixed${{ inputs.fixed_slots }}-merged-t${{ inputs.tier }}
-          path: merged/fixed*_tier_*_merged.csv
+          name: initial-match-policy-comparison-t${{ inputs.tier }}
+          path: merged/*.csv
           retention-days: 90
           if-no-files-found: error
