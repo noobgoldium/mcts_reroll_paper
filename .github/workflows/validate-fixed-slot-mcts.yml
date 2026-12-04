@@ -50,12 +50,15 @@ jobs:
               rows = list(csv.DictReader(f))
           assert rows, f"{path}: no rows"
           seen = {}
+          initial_counts = {}
           for row in rows:
               mask = int(row["fixed_slot_mask"])
               assert mask.bit_count() == expected_slots
               assert row["q_general"] in ("-1", "-1.000000"), f"general action should be disabled: {row['q_general']}"
               assert int(row["best_action"]) != 0, "general dough action selected despite fixed slots"
               bid = int(row["biscuit_id"])
+              if int(row["decision_step"]) == 0:
+                  initial_counts[bid] = int(row["matched_count"])
               fixed_state = []
               for i in range(4):
                   if mask & (1 << i):
@@ -68,6 +71,7 @@ jobs:
               assert bid not in seen or seen[bid] == state, f"locked slot changed for biscuit {bid}"
               seen[bid] = state
           assert len(seen) == 3, f"expected 3 biscuit IDs, got {len(seen)}"
+          assert initial_counts == {0: expected_slots, 1: expected_slots, 2: expected_slots}, initial_counts
           print(f"PASS: {path}, fixed_slots={expected_slots}, goal={goal}, rows={len(rows)}")
           PY
           }
