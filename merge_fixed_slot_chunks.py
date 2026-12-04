@@ -1,132 +1,81 @@
 #!/usr/bin/env python3
-"""Validate and merge fixed-slot MCTS chunk CSVs without dropping observations."""
+"""Validate and merge the three initial-match policy groups without dropping observations."""
 from __future__ import annotations
-
-import argparse
-import csv
-import os
+import argparse, csv, os
 from pathlib import Path
 
+POLICIES = ("one_general_light", "one_light_only", "two_light_only")
 
-def parse_int_list(value: str) -> list[int]:
-    values = [int(part.strip()) for part in value.split(",") if part.strip()]
-    if not values or len(values) != len(set(values)):
-        raise argparse.ArgumentTypeError("expected a non-empty comma-separated list without duplicates")
+def parse_list(value: str) -> list[int]:
+    values=[int(x.strip()) for x in value.split(",") if x.strip()]
+    if not values or len(values)!=len(set(values)):
+        raise argparse.ArgumentTypeError("expected a non-empty unique comma-separated list")
     return values
 
-
-def merge_goal(input_dir: Path, output_dir: Path, tier: int, goal: int,
-               chunks: list[int], chunk_size: int,
-               expected_header: list[str] | None) -> tuple[int, list[str]]:
-    output = output_dir / f"fixedmixed_tier_{tier}_goal_{goal}_merged.csv"
-    temp = output.with_name(output.name + ".tmp")
-    total_rows = 0
-
+def merge_one(src: Path, dst: Path, tier: int, goal: int, chunks: list[int],
+              chunk_size: int, policy: str, expected_header: list[str] | None):
+    output=dst/f"exp_{policy}_tier_{tier}_goal_{goal}_merged.csv"
+    temp=output.with_suffix(output.suffix+".tmp")
+    total=0
     try:
-        with temp.open("w", newline="", encoding="utf-8") as out:
-            writer = None
+        with temp.open("w",newline="",encoding="utf-8") as out:
+            writer=None
             for chunk in chunks:
-                path = input_dir / f"fixedmixed_tier_{tier}_goal_{goal}_chunk_{chunk}.csv"
-                if not path.is_file() or path.stat().st_size == 0:
-                    raise SystemExit(f"Missing or empty chunk CSV: {path}")
-
-                start_id, end_id = chunk * chunk_size, (chunk + 1) * chunk_size
-                seen_ids: set[int] = set()
-                masks: dict[int, int] = {}
-                fixed_values: dict[int, tuple[tuple[int, float], ...]] = {}
-
-                with path.open("r", newline="", encoding="utf-8-sig") as handle:
-                    reader = csv.DictReader(handle)
-                    header = reader.fieldnames
-                    if not header:
-                        raise SystemExit(f"CSV has no header: {path}")
-                    if expected_header is None:
-                        expected_header = header
-                    elif header != expected_header:
-                        raise SystemExit(f"CSV schema mismatch in {path}")
-                    required = {"resource_tier", "goal_id", "biscuit_id", "fixed_slot_mask"}
-                    required |= {f"slot{i}_{field}" for i in range(4) for field in ("opt_idx", "value")}
-                    if not required.issubset(header):
-                        raise SystemExit(f"Missing fixed-slot columns in {path}")
+                path=src/f"exp_{policy}_tier_{tier}_goal_{goal}_chunk_{chunk}.csv"
+                if not path.is_file() or path.stat().st_size==0:
+                    raise SystemExit(f"Missing or empty chunk: {path}")
+                start,end=chunk*chunk_size,(chunk+1)*chunk_size
+                seen=set(); initial={}
+                with path.open(newline="",encoding="utf-8-sig") as handle:
+                    reader=csv.DictReader(handle)
+                    header=reader.fieldnames
+                    if not header: raise SystemExit(f"Missing CSV header: {path}")
+                    if expected_header is None: expected_header=header
+                    elif header!=expected_header: raise SystemExit(f"Schema mismatch: {path}")
+                    required={"resource_tier","goal_id","biscuit_id","fixed_slot_mask","decision_step","matched_count","best_action"}
+                    if not required.issubset(header): raise SystemExit(f"Missing columns in {path}: {required-set(header)}")
                     if writer is None:
-                        writer = csv.DictWriter(out, fieldnames=expected_header)
-                        writer.writeheader()
-
-                    chunk_rows = 0
+                        writer=csv.DictWriter(out,fieldnames=expected_header); writer.writeheader()
                     for row in reader:
-                        try:
-                            row_tier = int(row["resource_tier"])
-                            row_goal = int(row["goal_id"])
-                            biscuit_id = int(row["biscuit_id"])
-                            mask = int(row["fixed_slot_mask"])
-                        except (KeyError, TypeError, ValueError) as exc:
-                            raise SystemExit(f"Invalid identifiers in {path}: {exc}") from exc
-
-                        if (row_tier, row_goal) != (tier, goal):
-                            raise SystemExit(f"Wrong tier/goal in {path}")
-                        if not start_id <= biscuit_id < end_id:
-                            raise SystemExit(f"biscuit_id {biscuit_id} outside chunk range in {path}")
-                        if mask.bit_count() not in (1, 2) or mask >= 16 or mask < 0:
-                            raise SystemExit(f"Invalid fixed_slot_mask={mask}; expected one or two fixed slots in {path}")
-
-                        state = tuple(
-                            (int(row[f"slot{i}_opt_idx"]), float(row[f"slot{i}_value"]))
-                            for i in range(4) if mask & (1 << i)
-                        )
-                        if biscuit_id in masks and masks[biscuit_id] != mask:
-                            raise SystemExit(f"Fixed-slot mask changed within biscuit_id={biscuit_id} in {path}")
-                        if biscuit_id in fixed_values and fixed_values[biscuit_id] != state:
-                            raise SystemExit(f"A fixed slot changed within biscuit_id={biscuit_id} in {path}")
-                        masks[biscuit_id] = mask
-                        fixed_values[biscuit_id] = state
-                        seen_ids.add(biscuit_id)
-                        writer.writerow(row)  # Keep all observations, including repeated states.
-                        chunk_rows += 1
-
-                expected_ids = set(range(start_id, end_id))
-                missing = expected_ids - seen_ids
-                if missing:
-                    raise SystemExit(f"Chunk {chunk} missing {len(missing)} biscuit IDs; first: {sorted(missing)[:10]}")
-                if seen_ids != expected_ids:
-                    raise SystemExit(f"Unexpected biscuit ID coverage in {path}")
-                total_rows += chunk_rows
-
-        if writer is None:
-            raise SystemExit(f"No chunks processed for goal {goal}")
-        os.replace(temp, output)
+                        tier_id,goal_id,bid=int(row["resource_tier"]),int(row["goal_id"]),int(row["biscuit_id"])
+                        if (tier_id,goal_id)!=(tier,goal): raise SystemExit(f"Wrong tier/goal in {path}")
+                        if not start<=bid<end: raise SystemExit(f"biscuit_id {bid} outside chunk range in {path}")
+                        mask=int(row["fixed_slot_mask"])
+                        if mask<0 or mask>=16 or mask.bit_count() not in (1,2):
+                            raise SystemExit(f"Invalid initial success mask {mask} in {path}")
+                        if int(row["decision_step"])==0:
+                            initial[bid]=(int(row["matched_count"]),mask.bit_count())
+                        seen.add(bid)
+                        writer.writerow(row)  # Duplicate observations are intentional.
+                expected=set(range(start,end))
+                if seen!=expected: raise SystemExit(f"{path}: ID coverage mismatch; missing={len(expected-seen)}, extra={len(seen-expected)}")
+                if set(initial)!=expected: raise SystemExit(f"{path}: missing initial decision rows")
+                required_matches=2 if policy=="two_light_only" else 1
+                if any(a!=required_matches or b!=required_matches for a,b in initial.values()):
+                    raise SystemExit(f"{path}: initial matched count/mask does not match {policy}")
+                total+=sum(1 for _ in path.open(encoding="utf-8-sig"))-1
+        os.replace(temp,output)
     except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
+        temp.unlink(missing_ok=True); raise
+    return total,expected_header
 
-    return total_rows, expected_header
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--input-dir",type=Path,required=True)
+    p.add_argument("--output-dir",type=Path,required=True)
+    p.add_argument("--tier",type=int,required=True)
+    p.add_argument("--goals",type=parse_list,required=True)
+    p.add_argument("--chunks",type=parse_list,required=True)
+    p.add_argument("--chunk-size",type=int,required=True)
+    a=p.parse_args()
+    if not 0<=a.tier<=4 or a.chunk_size<=0: p.error("tier must be 0..4 and chunk-size positive")
+    a.output_dir.mkdir(parents=True,exist_ok=True)
+    header=None; grand=0
+    for policy in POLICIES:
+        for goal in a.goals:
+            n,header=merge_one(a.input_dir,a.output_dir,a.tier,goal,a.chunks,a.chunk_size,policy,header)
+            grand+=n
+            print(f"Validated {policy}, goal={goal}: {n} observations")
+    print(f"Merged {len(POLICIES)*len(a.goals)*len(a.chunks)} chunks; retained {grand} observations.")
 
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input-dir", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--tier", type=int, required=True)
-        parser.add_argument("--goals", type=parse_int_list, required=True)
-    parser.add_argument("--chunks", type=parse_int_list, required=True)
-    parser.add_argument("--chunk-size", type=int, required=True)
-    args = parser.parse_args()
-
-    if not 0 <= args.tier <= 4 or args.chunk_size <= 0:
-        parser.error("tier must be 0..4 and chunk-size must be positive")
-
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    expected_header = None
-    total_rows = 0
-    for goal in args.goals:
-        rows, expected_header = merge_goal(
-            args.input_dir, args.output_dir, args.tier, goal,
-            args.chunks, args.chunk_size, expected_header,
-        )
-        total_rows += rows
-        print(f"Validated mixed 1/2 fixed slots, tier={args.tier}, goal={goal}: {rows} rows")
-
-    print(f"Merged {len(args.goals) * len(args.chunks)} chunks; {total_rows} observations retained.")
-
-
-if __name__ == "__main__":
-    main()
+if __name__=="__main__": main()
