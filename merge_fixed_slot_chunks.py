@@ -114,8 +114,6 @@ def main() -> None:
 
     if not 0 <= args.tier <= 4 or args.chunk_size <= 0:
         parser.error("tier must be 0..4 and chunk-size must be positive")
-    if args.fixed_slots == 2 and any(goal not in (8, 9) for goal in args.goals):
-        parser.error("two fixed completed slots are only valid for goal IDs 8 and 9")
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     expected_header = None
