@@ -14,7 +14,7 @@ on:
         required: true
         default: "4"
       goals:
-        description: "목표 ID (쉼표 구분; 2슬롯 고정은 8,9만 가능)"
+        description: "목표 ID (쉼표 구분; 1/2슬롯 고정 모두 0~9 가능)"
         required: true
         default: "8,9"
       chunks:
