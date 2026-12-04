@@ -66,7 +66,6 @@ jobs:
           assert fixed_slots in (1, 2)
           assert 0 <= tier <= 4
           assert goals and all(0 <= g <= 9 for g in goals)
-          assert fixed_slots == 1 or all(g in (8, 9) for g in goals), "2 fixed slots require goals 8 or 9"
           assert chunks and all(c >= 0 for c in chunks) and len(set(chunks)) == len(chunks)
           assert chunk_size > 0 and n_sim > 0 and 0 <= seed <= 2**64 - 1
           include = [{"goal": g, "chunk": c} for g in goals for c in chunks]
