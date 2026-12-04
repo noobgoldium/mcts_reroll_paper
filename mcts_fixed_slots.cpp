@@ -163,9 +163,12 @@ inline Slot sample_slot(bool has_attribute_damage) {
     return { opt, OPT_VALS[opt][static_cast<size_t>(idx)] };
 }
 
-inline Biscuit reroll_general(const Biscuit&, bool has_attribute_damage) {
-    Biscuit nb;
-    for (auto& s : nb) s = sample_slot(has_attribute_damage);
+inline Biscuit reroll_general(const Biscuit& b, bool has_attribute_damage, int fixed_slot_mask = 0) {
+    Biscuit nb = b;
+    for (int i = 0; i < 4; ++i) {
+        if ((fixed_slot_mask & (1 << i)) == 0)
+            nb[static_cast<size_t>(i)] = sample_slot(has_attribute_damage);
+    }
     return nb;
 }
 
@@ -190,8 +193,8 @@ static constexpr int ACTION_STOP = 5;
 static constexpr int N_ACTIONS = 6;
 
 // 행동 제약은 트리 탐색과 롤아웃에서 공유한다.
-// 매칭 0~1개: 일반도우 허용, 매칭 2개 이상: 일반도우 금지.
-// 빛도우는 매칭되지 않은 슬롯에만 사용한다.
+// 고정 슬롯 1개: 고정 슬롯을 보존하는 일반도우와 빛도우 모두 허용.
+// 고정 슬롯 2개: 빛도우만 허용. 빛도우는 비고정/미매칭 슬롯에만 사용한다.
 inline int count_matched_slots(const std::array<bool, 4>& matched) {
     int count = 0;
     for (bool m : matched) if (m) ++count;
@@ -205,11 +208,13 @@ inline bool is_action_legal(
     if (action < 0 || action >= N_ACTIONS) return false;
 
     const auto matched = get_matched_slots(biscuit, goal);
-    const int matched_count = count_matched_slots(matched);
+    const int fixed_count = ((fixed_slot_mask & 1) != 0) +
+        ((fixed_slot_mask & 2) != 0) + ((fixed_slot_mask & 4) != 0) +
+        ((fixed_slot_mask & 8) != 0);
 
     if (action == ACTION_STOP) return true;
     if (action == ACTION_GENERAL)
-        return bg >= 1 && matched_count < 2 && fixed_slot_mask == 0;
+        return bg >= 1 && fixed_count == 1;
     const int pos = action - ACTION_LIGHT_FIRST;
     return bl >= 1 && pos >= 0 && pos < 4 &&
         matched_count > 0 && !matched[static_cast<size_t>(pos)] &&
@@ -334,7 +339,7 @@ struct MCTSTree {
 
     inline void apply_action(Biscuit& b, int& bg, int& bl, int action) const {
         if (action == ACTION_GENERAL) {
-            b = reroll_general(b, has_attribute_damage);
+            b = reroll_general(b, has_attribute_damage, fixed_slot_mask);
             --bg;
         } else if (action >= ACTION_LIGHT_FIRST && action <= ACTION_LIGHT_LAST) {
             b = reroll_light(b, action - ACTION_LIGHT_FIRST, has_attribute_damage);
@@ -931,7 +936,7 @@ struct MCTSConfig {
     int budget_l = 3000;
     int n_starts = 100000;
     int n_sim = 500;
-    int fixed_slots = 0;
+    int fixed_slots = 3;
     int max_rollout = 300;
     uint64_t seed = 20261123ULL;
     int goal_id = 0;
@@ -960,16 +965,19 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
             const int id = cfg.id_start + local;
             tl_rng.reseed(mix_seed(cfg.seed ^ static_cast<uint64_t>(id) ^ 0x4649584544ULL));
             Biscuit b = inits[static_cast<size_t>(local)];
+            const int fixed_count = cfg.fixed_slots == 3
+                ? ((id - cfg.id_start) % 2 == 0 ? 1 : 2)
+                : cfg.fixed_slots;
             std::array<int, 4> positions{0,1,2,3};
             for (int p = 3; p > 0; --p) std::swap(positions[p], positions[tl_rng.next_int(p + 1)]);
             std::vector<int> remaining;
             for (const auto& entry : cfg.goal)
                 for (int n = 0; n < entry.required; ++n)
                     remaining.push_back(static_cast<int>(&entry - cfg.goal.data()));
-            if (cfg.fixed_slots > static_cast<int>(remaining.size()))
+            if (fixed_count > static_cast<int>(remaining.size()))
                 throw std::runtime_error("fixed_slots exceeds total required goal lines");
             int mask = 0;
-            for (int k = 0; k < cfg.fixed_slots; ++k) {
+            for (int k = 0; k < fixed_count; ++k) {
                 const int ri = tl_rng.next_int(static_cast<int>(remaining.size()));
                 const int goal_index = remaining[static_cast<size_t>(ri)];
                 remaining.erase(remaining.begin() + ri);
@@ -998,7 +1006,7 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
 
             // Keep the requested initial matched count exact: untouched slots may
             // not accidentally satisfy another still-open goal requirement.
-            for (int k = cfg.fixed_slots; k < 4; ++k) {
+            for (int k = fixed_count; k < 4; ++k) {
                 const int pos = positions[k];
                 auto matches_any_goal = [&](const Slot& slot) {
                     for (const auto& entry : cfg.goal) {
@@ -1017,9 +1025,9 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
             }
 
             const auto initial_matched = get_matched_slots(b, cfg.goal);
-            if (count_matched_slots(initial_matched) != cfg.fixed_slots)
+            if (count_matched_slots(initial_matched) != fixed_count)
                 throw std::runtime_error("fixed-slot initialization did not produce exact matched count");
-            for (int k = 0; k < cfg.fixed_slots; ++k) {
+            for (int k = 0; k < fixed_count; ++k) {
                 const int pos = positions[k];
                 if (!initial_matched[static_cast<size_t>(pos)])
                     throw std::runtime_error("a designated fixed slot is not matched");
@@ -1201,7 +1209,7 @@ static void print_usage() {
         "  --n_starts N        기본 100000\n"
         "  --n_sim N           기본 500\n"
         "  --seed N            재현 가능한 64-bit seed\n"
-        "  --fixed_slots N     완성 슬롯 고정 수 0/1/2 (0=기존 방식)\n"
+        "  --fixed_slots N     고정 슬롯 모드 0=기존, 1/2=개별, 3=1개/2개 균형 혼합\n"
         "  --q1_compare        Q1-A/B paired fixed-policy experiment\n"
         "  --q1_out PATH       Q1 비교 CSV 출력 경로\n";
 }
@@ -1272,7 +1280,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (fixed_slots < 0 || fixed_slots > 2) { std::cerr << "[Error] --fixed_slots는 0, 1, 2만 허용합니다.\n"; return 2; }
+    if (fixed_slots < 0 || fixed_slots > 3) { std::cerr << "[Error] --fixed_slots는 0, 1, 2, 3(혼합)만 허용합니다.\n"; return 2; }
     if (id_end < 0 || id_end > n_starts) id_end = n_starts;
     if (id_start < 0 || id_start >= id_end) {
         std::cerr << "[Error] 잘못된 id 범위: [" << id_start << ", " << id_end << ")\n";
@@ -1319,14 +1327,15 @@ int main(int argc, char* argv[]) {
             if (fixed_slots > 0) {
                 int required_lines = 0;
                 for (const auto& entry : GOALS[gi]) required_lines += entry.required;
-                if (fixed_slots > required_lines) {
+                if ((fixed_slots == 3 && required_lines < 2) ||
+                    (fixed_slots != 3 && fixed_slots > required_lines)) {
                     std::cout << "[Skip] Goal " << gi << " has only " << required_lines
-                              << " required line(s); cannot fix " << fixed_slots << " slots.\n";
+                              << " required line(s); cannot satisfy fixed-slot mode.\n";
                     continue;
                 }
             }
             std::string filename = !out_path.empty() ? out_path
-                : (fixed_slots == 0 ? "biscuit_tier_" : "fixed" + std::to_string(fixed_slots) + "_tier_")
+                : (fixed_slots == 0 ? "biscuit_tier_" : "fixed" + std::string(fixed_slots == 3 ? "mixed" : std::to_string(fixed_slots)) + "_tier_")
                   + std::to_string(ti) + "_goal_" + std::to_string(gi) + ".csv";
 
             MCTSConfig cfg;
