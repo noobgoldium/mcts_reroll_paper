@@ -565,7 +565,7 @@ struct MCTSTree {
                 is_action_legal(b, bg, bl, goal, ACTION_GENERAL, allow_general);
             for (int a = ACTION_LIGHT_FIRST; a <= ACTION_LIGHT_LAST; ++a)
                 has_legal_continue = has_legal_continue ||
-                    is_action_legal(b, bg, bl, goal, a, fixed_slot_mask);
+                    is_action_legal(b, bg, bl, goal, a, allow_general);
             if (!has_legal_continue) {
                 Record terminal;
                 fill_state_record(terminal, b, bg, bl, depth + 1, 2);
