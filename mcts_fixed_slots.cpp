@@ -974,12 +974,17 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                 const int goal_index = remaining[static_cast<size_t>(ri)];
                 remaining.erase(remaining.begin() + ri);
                 const auto& entry = cfg.goal[static_cast<size_t>(goal_index)];
+                // Purple target: choose purple/orange tier with equal probability,
+                // then sample uniformly among discrete values inside that tier.
+                // Orange target: only orange-tier values are eligible.
+                const int selected_tier = entry.min_tier == 4
+                    ? 4 + tl_rng.next_int(2)
+                    : entry.min_tier;
                 std::array<int, MAX_OPT_VALUES> candidates{};
                 int candidate_count = 0;
                 for (int vi = 0; vi < OPT_SIZES[entry.opt_idx]; ++vi) {
                     const float value = OPT_VALS[entry.opt_idx][static_cast<size_t>(vi)];
-                    const int tier = get_tier(entry.opt_idx, value);
-                    if (tier >= entry.min_tier)
+                    if (get_tier(entry.opt_idx, value) == selected_tier)
                         candidates[static_cast<size_t>(candidate_count++)] = vi;
                 }
                 if (candidate_count == 0)
@@ -1237,7 +1242,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (fixed_slots < 0 || fixed_slots > 2) { std::cerr << "[Error] --fixed_slots는 0, 1, 2만 허용합니다.\\n"; return 2; }
+    if (fixed_slots < 0 || fixed_slots > 2) { std::cerr << "[Error] --fixed_slots는 0, 1, 2만 허용합니다.\n"; return 2; }
     if (id_end < 0 || id_end > n_starts) id_end = n_starts;
     if (id_start < 0 || id_start >= id_end) {
         std::cerr << "[Error] 잘못된 id 범위: [" << id_start << ", " << id_end << ")\n";
