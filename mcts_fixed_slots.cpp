@@ -17,6 +17,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -249,7 +250,6 @@ struct Record {
     int matched_count = 0, goal_achieved = 0;
     int bg_spent = 0, bl_spent = 0, decision_step = 0;
     int terminal_reason = 0; // 0=decision, 1=voluntary stop, 2=no legal continuation
-    int fixed_slot_mask = 0;
     uint64_t rng_seed = 0;
     uint64_t state_samples = 0;
     int state_matched_min = -1, state_matched_max = -1;
@@ -387,7 +387,7 @@ struct MCTSTree {
                 std::array<int, N_ACTIONS> legal{};
                 int legal_count = 0;
                 for (int a = 0; a < N_ACTIONS; ++a)
-                    if (is_action_legal(b, bg, bl, goal, a))
+                    if (is_action_legal(b, bg, bl, goal, a, fixed_slot_mask))
                         legal[legal_count++] = a;
                 if (legal_count == 0) break;
 
@@ -517,7 +517,7 @@ struct MCTSTree {
             int q_light_count = 0;
 
             for (int a = 0; a < N_ACTIONS; ++a) {
-                if (!is_action_legal(b, bg, bl, goal, a)) continue;
+                if (!is_action_legal(b, bg, bl, goal, a, fixed_slot_mask)) continue;
                 const int ci = node.children[a];
                 if (ci < 0 || nodes[ci].visits == 0) continue;
                 const float q = nodes[ci].value / static_cast<float>(nodes[ci].visits);
@@ -563,7 +563,7 @@ struct MCTSTree {
             if (idx < 0) break;
 
             bool has_legal_continue =
-                is_action_legal(b, bg, bl, goal, ACTION_GENERAL);
+                is_action_legal(b, bg, bl, goal, ACTION_GENERAL, fixed_slot_mask);
             for (int a = ACTION_LIGHT_FIRST; a <= ACTION_LIGHT_LAST; ++a)
                 has_legal_continue = has_legal_continue ||
                     is_action_legal(b, bg, bl, goal, a);
