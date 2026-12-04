@@ -206,7 +206,7 @@ inline bool is_action_legal(
     const auto matched = get_matched_slots(biscuit, goal);
     const int matched_count = count_matched_slots(matched);
     if (action == ACTION_STOP) return true;
-    if (action == ACTION_GENERAL) return allow_general && bg >= 1;
+    if (action == ACTION_GENERAL) return allow_general && bg >= 1 && matched_count < 2;
     const int pos = action - ACTION_LIGHT_FIRST;
     return bl >= 1 && pos >= 0 && pos < 4 &&
         matched_count > 0 && !matched[static_cast<size_t>(pos)];
