@@ -56,63 +56,110 @@ jobs:
           assert goals and all(0 <= g <= 9 for g in goals) and len(goals)==len(set(goals))
           assert chunks and all(c >= 0 for c in chunks) and len(chunks)==len(set(chunks))
           assert size > 0 and sims > 0 and 0 <= seed <= 2**64-1
-          assert len(goals)*len(chunks) <= 256, "각 정책 matrix는 최대 256개 작업이어야 합니다."
-          print("matrix="+json.dumps({"goal":goals,"chunk":chunks}))
+          policies=[
+            {"policy":"one_general_light","initial_matches":1,"allow_general":1},
+            {"policy":"one_light_only","initial_matches":1,"allow_general":0},
+            {"policy":"two_light_only","initial_matches":2,"allow_general":0},
+          ]
+          chunk_groups=[chunks[i:i+2] for i in range(0,len(chunks),2)]
+          include=[
+            {"goal":g,"batch":batch,"chunk_group":",".join(map(str,group)),**policy}
+            for policy in policies
+            for g in goals
+            for batch,group in enumerate(chunk_groups)
+          ]
+          assert len(include) <= 256, f"matrix job count {len(include)} exceeds GitHub's 256-job limit"
+          print("matrix="+json.dumps({"include":include}))
+          print(f"planned_jobs={len(include)}")
           PY
 
-  generate_one_general:
+  generate:
     needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 250
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
-    uses: ./.github/workflows/fixed-slot-generate.yml
-    with:
-      tier: ${{ inputs.tier }}
-      goal: ${{ matrix.goal }}
-      chunk: ${{ matrix.chunk }}
-      chunk_size: ${{ inputs.chunk_size }}
-      seed: ${{ inputs.seed }}
-      n_sim: ${{ inputs.n_sim }}
-      policy: one_general_light
-      initial_matches: "1"
-      allow_general: "1"
+    concurrency:
+      group: initmatch-${{ matrix.policy }}-t${{ inputs.tier }}-g${{ matrix.goal }}-b${{ matrix.batch }}
+      cancel-in-progress: false
+    env:
+      TIER: ${{ inputs.tier }}
+      GOAL: ${{ matrix.goal }}
+      CHUNK_GROUP: ${{ matrix.chunk_group }}
+      CHUNK_SIZE: ${{ inputs.chunk_size }}
+      SEED: ${{ inputs.seed }}
+      N_SIM: ${{ inputs.n_sim }}
+      POLICY: ${{ matrix.policy }}
+      INITIAL_MATCHES: ${{ matrix.initial_matches }}
+      ALLOW_GENERAL: ${{ matrix.allow_general }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/fixed-slot-mcts-dataset
 
-  generate_one_light_only:
-    needs: plan
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
-    uses: ./.github/workflows/fixed-slot-generate.yml
-    with:
-      tier: ${{ inputs.tier }}
-      goal: ${{ matrix.goal }}
-      chunk: ${{ matrix.chunk }}
-      chunk_size: ${{ inputs.chunk_size }}
-      seed: ${{ inputs.seed }}
-      n_sim: ${{ inputs.n_sim }}
-      policy: one_light_only
-      initial_matches: "1"
-      allow_general: "0"
+      - name: Repair Ubuntu mirrors and install GCC 14
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
+          fi
+          if [ -f /etc/apt/sources.list ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
+          fi
+          if [ -d /etc/apt/sources.list.d ]; then
+            sudo grep -RIl 'http://azure.archive.ubuntu.com/ubuntu' /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
+          fi
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 g++-14
 
-  generate_two_light_only:
-    needs: plan
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
-    uses: ./.github/workflows/fixed-slot-generate.yml
-    with:
-      tier: ${{ inputs.tier }}
-      goal: ${{ matrix.goal }}
-      chunk: ${{ matrix.chunk }}
-      chunk_size: ${{ inputs.chunk_size }}
-      seed: ${{ inputs.seed }}
-      n_sim: ${{ inputs.n_sim }}
-      policy: two_light_only
-      initial_matches: "2"
-      allow_general: "0"
+      - name: Compile isolated engine
+        run: g++-14 -O3 -march=native -flto -funroll-loops -pipe -std=c++26 -pthread mcts_fixed_slots.cpp -o mcts_fixed_slots
+
+      - name: Smoke-test selected policy
+        run: |
+          ./mcts_fixed_slots --tier "$TIER" --goal "$GOAL" --id_start 0 --id_end 3 --n_starts 3 --n_sim 60 --fixed_slots "$INITIAL_MATCHES" --allow_general "$ALLOW_GENERAL" --seed "$SEED" --out smoke.csv
+          python3 - "$INITIAL_MATCHES" <<'PY'
+          import csv,sys
+          expected=int(sys.argv[1])
+          with open("smoke.csv",newline="") as f: rows=list(csv.DictReader(f))
+          assert rows, "no decision rows"
+          first={}
+          for r in rows:
+              bid=int(r["biscuit_id"])
+              if int(r["decision_step"])==0:
+                  first[bid]=(int(r["matched_count"]),int(r["fixed_slot_mask"]).bit_count())
+          assert len(first)==3, first
+          assert all(m==expected and bits==expected for m,bits in first.values()), first
+          print("initial-state smoke test passed:", first)
+          PY
+          rm smoke.csv
+
+      - name: Generate grouped policy chunks
+        run: |
+          mkdir -p out
+          IFS=',' read -ra GROUP_CHUNKS <<< "$CHUNK_GROUP"
+          for CHUNK in "${GROUP_CHUNKS[@]}"; do
+            ID_START=$(( CHUNK * CHUNK_SIZE ))
+            ID_END=$(( (CHUNK + 1) * CHUNK_SIZE ))
+            echo "Generating policy=$POLICY goal=$GOAL chunk=$CHUNK ids=$ID_START..$ID_END"
+            timeout --signal=TERM --kill-after=5m 120m ./mcts_fixed_slots \
+              --tier "$TIER" --goal "$GOAL" \
+              --id_start "$ID_START" --id_end "$ID_END" --n_starts "$ID_END" \
+              --n_sim "$N_SIM" --fixed_slots "$INITIAL_MATCHES" \
+              --allow_general "$ALLOW_GENERAL" --seed "$SEED" \
+              --out "out/exp_${POLICY}_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.policy }}-t${{ inputs.tier }}-g${{ matrix.goal }}-b${{ matrix.batch }}
+          path: out/*.csv
+          retention-days: 90
+          if-no-files-found: ignore
 
   merge:
-    needs: [generate_one_general, generate_one_light_only, generate_two_light_only]
+    needs: generate
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -120,7 +167,7 @@ jobs:
           ref: feat/fixed-slot-mcts-dataset
       - uses: actions/download-artifact@v4
         with:
-          pattern: "*-t${{ inputs.tier }}-g*-c*"
+          pattern: "*-t${{ inputs.tier }}-g*-b*"
           path: chunks
           merge-multiple: true
       - name: Validate and merge all policy groups
