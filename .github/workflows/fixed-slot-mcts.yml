@@ -41,18 +41,18 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
-      matrix: \${{ steps.mk.outputs.matrix }}
+      matrix: ${{ steps.mk.outputs.matrix }}
     steps:
       - name: Build matrix
         id: mk
         env:
-          FIXED_SLOTS: \${{ inputs.fixed_slots }}
-          TIER: \${{ inputs.tier }}
-          GOALS: \${{ inputs.goals }}
-          CHUNKS: \${{ inputs.chunks }}
-          CHUNK_SIZE: \${{ inputs.chunk_size }}
-          SEED: \${{ inputs.seed }}
-          N_SIM: \${{ inputs.n_sim }}
+          FIXED_SLOTS: ${{ inputs.fixed_slots }}
+          TIER: ${{ inputs.tier }}
+          GOALS: ${{ inputs.goals }}
+          CHUNKS: ${{ inputs.chunks }}
+          CHUNK_SIZE: ${{ inputs.chunk_size }}
+          SEED: ${{ inputs.seed }}
+          N_SIM: ${{ inputs.n_sim }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
@@ -80,18 +80,18 @@ jobs:
     timeout-minutes: 125
     strategy:
       fail-fast: false
-      matrix: \${{ fromJson(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     concurrency:
-      group: fixed-mcts-\${{ inputs.fixed_slots }}-t\${{ inputs.tier }}-g\${{ matrix.goal }}-c\${{ matrix.chunk }}
+      group: fixed-mcts-${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
       cancel-in-progress: false
     env:
-      FIXED_SLOTS: \${{ inputs.fixed_slots }}
-      TIER: \${{ inputs.tier }}
-      GOAL: \${{ matrix.goal }}
-      CHUNK: \${{ matrix.chunk }}
-      CHUNK_SIZE: \${{ inputs.chunk_size }}
-      SEED: \${{ inputs.seed }}
-      N_SIM: \${{ inputs.n_sim }}
+      FIXED_SLOTS: ${{ inputs.fixed_slots }}
+      TIER: ${{ inputs.tier }}
+      GOAL: ${{ matrix.goal }}
+      CHUNK: ${{ matrix.chunk }}
+      CHUNK_SIZE: ${{ inputs.chunk_size }}
+      SEED: ${{ inputs.seed }}
+      N_SIM: ${{ inputs.n_sim }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -139,7 +139,7 @@ jobs:
             --id_start "$ID_START" --id_end "$ID_END" --n_starts "$ID_END" \
             --n_sim "$N_SIM" --fixed_slots "$FIXED_SLOTS" \
             --seed "$SEED" \
-            --out "out/fixed\${FIXED_SLOTS}_tier_\${TIER}_goal_\${GOAL}_chunk_\${CHUNK}.csv"
+            --out "out/fixed${FIXED_SLOTS}_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
           rc=$?
           set -e
           echo "engine exit code: $rc"
@@ -149,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fixed\${{ inputs.fixed_slots }}-t\${{ inputs.tier }}-g\${{ matrix.goal }}-c\${{ matrix.chunk }}
+          name: fixed${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g${{ matrix.goal }}-c${{ matrix.chunk }}
           path: out/*.csv
           retention-days: 90
           if-no-files-found: ignore
@@ -164,7 +164,7 @@ jobs:
       - name: Download fixed-slot chunk artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: fixed\${{ inputs.fixed_slots }}-t\${{ inputs.tier }}-g*-c*
+          pattern: fixed${{ inputs.fixed_slots }}-t${{ inputs.tier }}-g*-c*
           path: chunks
           merge-multiple: true
 
@@ -172,16 +172,16 @@ jobs:
         run: |
           python3 merge_fixed_slot_chunks.py \
             --input-dir chunks --output-dir merged \
-            --tier "\${{ inputs.tier }}" \
-            --fixed-slots "\${{ inputs.fixed_slots }}" \
-            --goals "\${{ inputs.goals }}" \
-            --chunks "\${{ inputs.chunks }}" \
-            --chunk-size "\${{ inputs.chunk_size }}"
+            --tier "${{ inputs.tier }}" \
+            --fixed-slots "${{ inputs.fixed_slots }}" \
+            --goals "${{ inputs.goals }}" \
+            --chunks "${{ inputs.chunks }}" \
+            --chunk-size "${{ inputs.chunk_size }}"
 
       - name: Upload merged fixed-slot datasets
         uses: actions/upload-artifact@v4
         with:
-          name: fixed\${{ inputs.fixed_slots }}-merged-t\${{ inputs.tier }}
+          name: fixed${{ inputs.fixed_slots }}-merged-t${{ inputs.tier }}
           path: merged/fixed*_tier_*_merged.csv
           retention-days: 90
           if-no-files-found: error
