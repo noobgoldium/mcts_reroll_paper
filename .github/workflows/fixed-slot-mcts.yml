@@ -57,9 +57,8 @@ jobs:
           assert chunks and all(c >= 0 for c in chunks) and len(chunks)==len(set(chunks))
           assert size > 0 and sims > 0 and 0 <= seed <= 2**64-1
           policies=[
-            {"policy":"one_general_light","initial_matches":1,"allow_general":1},
-            {"policy":"one_light_only","initial_matches":1,"allow_general":0},
-            {"policy":"two_light_only","initial_matches":2,"allow_general":0},
+            {"policy":"fixed_1_slot","initial_matches":1,"allow_general":1},
+            {"policy":"fixed_2_slots","initial_matches":2,"allow_general":0},
           ]
           chunk_groups=[chunks[i:i+2] for i in range(0,len(chunks),2)]
           include=[
