@@ -9,6 +9,14 @@ on:
       - ".github/workflows/fixed-slot-mcts.yml"
       - ".github/workflows/validate-fixed-slot-mcts.yml"
       - "merge_fixed_slot_chunks.py"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "mcts_fixed_slots.cpp"
+      - ".github/workflows/fixed-slot-mcts.yml"
+      - ".github/workflows/validate-fixed-slot-mcts.yml"
+      - "merge_fixed_slot_chunks.py"
 
 permissions:
   contents: read
