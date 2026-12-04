@@ -4,8 +4,8 @@ on:
   workflow_call:
     inputs:
       tier: { required: true, type: string }
-      goal: { required: true, type: string }
-      chunk: { required: true, type: string }
+      goal: { required: true, type: number }
+      chunk: { required: true, type: number }
       chunk_size: { required: true, type: string }
       seed: { required: true, type: string }
       n_sim: { required: true, type: string }
