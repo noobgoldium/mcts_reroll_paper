@@ -95,10 +95,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install GCC 14
+      - name: Repair Ubuntu mirrors and install GCC 14
         run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-14
+          # GitHub's Ubuntu 24.04 runner may include an Azure HTTP mirror
+          # in apt-mirrors.txt. Replace it with the reachable HTTPS mirror.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i \
+              's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
+              /etc/apt/apt-mirrors.txt
+          fi
+
+          # Also repair any direct Azure mirror entries in traditional or deb822 sources.
+          if [ -f /etc/apt/sources.list ]; then
+            sudo sed -i \
+              's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' \
+              /etc/apt/sources.list
+          fi
+          if [ -d /etc/apt/sources.list.d ]; then
+            sudo grep -RIl 'http://azure.archive.ubuntu.com/ubuntu' /etc/apt/sources.list.d 2>/dev/null \
+              | xargs -r sudo sed -i \
+                's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
+          fi
+
+          echo "APT mirror configuration after repair:"
+          grep -RInE 'azure.archive.ubuntu.com|archive.ubuntu.com' \
+            /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null || true
+
+          # Bound mirror failures so a dead endpoint cannot consume the job's runtime.
+          sudo apt-get \
+            -o Acquire::Retries=2 \
+            -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 \
+            update
+
+          sudo apt-get install -y \
+            -o Acquire::Retries=2 \
+            -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 \
+            g++-14
 
       - name: Build isolated fixed-slot engine
         run: |
