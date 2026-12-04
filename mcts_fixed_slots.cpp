@@ -995,6 +995,36 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                     OPT_VALS[entry.opt_idx][static_cast<size_t>(value_index)] };
                 mask |= (1 << pos);
             }
+
+            // Keep the requested initial matched count exact: untouched slots may
+            // not accidentally satisfy another still-open goal requirement.
+            for (int k = cfg.fixed_slots; k < 4; ++k) {
+                const int pos = positions[k];
+                auto matches_any_goal = [&](const Slot& slot) {
+                    for (const auto& entry : cfg.goal) {
+                        if (slot.opt_idx == entry.opt_idx &&
+                            get_tier(slot.opt_idx, slot.val) >= entry.min_tier)
+                            return true;
+                    }
+                    return false;
+                };
+                int attempts = 0;
+                while (matches_any_goal(b[static_cast<size_t>(pos)])) {
+                    b[static_cast<size_t>(pos)] = sample_slot(has_attribute_damage);
+                    if (++attempts > 10000)
+                        throw std::runtime_error("could not sample an unmatched non-fixed slot");
+                }
+            }
+
+            const auto initial_matched = get_matched_slots(b, cfg.goal);
+            if (count_matched_slots(initial_matched) != cfg.fixed_slots)
+                throw std::runtime_error("fixed-slot initialization did not produce exact matched count");
+            for (int k = 0; k < cfg.fixed_slots; ++k) {
+                const int pos = positions[k];
+                if (!initial_matched[static_cast<size_t>(pos)])
+                    throw std::runtime_error("a designated fixed slot is not matched");
+            }
+
             inits[static_cast<size_t>(local)] = b;
             fixed_masks[static_cast<size_t>(local)] = mask;
         }
