@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Validate and merge the three initial-match policy groups without dropping observations."""
+"""Validate and merge the two initial-match groups without dropping observations."""
 from __future__ import annotations
 import argparse, csv, os
 from pathlib import Path
 
-POLICIES = ("one_general_light", "one_light_only", "two_light_only")
+POLICIES = ("fixed_1_slot", "fixed_2_slots")
 
 def parse_list(value: str) -> list[int]:
     values=[int(x.strip()) for x in value.split(",") if x.strip()]
@@ -50,7 +50,7 @@ def merge_one(src: Path, dst: Path, tier: int, goal: int, chunks: list[int],
                 expected=set(range(start,end))
                 if seen!=expected: raise SystemExit(f"{path}: ID coverage mismatch; missing={len(expected-seen)}, extra={len(seen-expected)}")
                 if set(initial)!=expected: raise SystemExit(f"{path}: missing initial decision rows")
-                required_matches=2 if policy=="two_light_only" else 1
+                required_matches=2 if policy=="fixed_2_slots" else 1
                 if any(a!=required_matches or b!=required_matches for a,b in initial.values()):
                     raise SystemExit(f"{path}: initial matched count/mask does not match {policy}")
                 total+=sum(1 for _ in path.open(encoding="utf-8-sig"))-1
