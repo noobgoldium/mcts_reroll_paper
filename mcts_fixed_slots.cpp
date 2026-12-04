@@ -163,12 +163,9 @@ inline Slot sample_slot(bool has_attribute_damage) {
     return { opt, OPT_VALS[opt][static_cast<size_t>(idx)] };
 }
 
-inline Biscuit reroll_general(const Biscuit& b, bool has_attribute_damage, int fixed_slot_mask = 0) {
-    Biscuit nb = b;
-    for (int i = 0; i < 4; ++i) {
-        if ((fixed_slot_mask & (1 << i)) == 0)
-            nb[static_cast<size_t>(i)] = sample_slot(has_attribute_damage);
-    }
+inline Biscuit reroll_general(const Biscuit& b, bool has_attribute_damage) {
+    Biscuit nb;
+    for (auto& slot : nb) slot = sample_slot(has_attribute_damage);
     return nb;
 }
 
@@ -193,8 +190,8 @@ static constexpr int ACTION_STOP = 5;
 static constexpr int N_ACTIONS = 6;
 
 // 행동 제약은 트리 탐색과 롤아웃에서 공유한다.
-// 고정 슬롯 1개: 고정 슬롯을 보존하는 일반도우와 빛도우 모두 허용.
-// 고정 슬롯 2개: 빛도우만 허용. 빛도우는 비고정/미매칭 슬롯에만 사용한다.
+// 초기 성공 슬롯 1개: 실험 조건에 따라 일반도우+빛도우 또는 빛도우만 허용.
+// 초기 성공 슬롯 2개: 빛도우만 허용. 일반도우는 원래 동작대로 네 슬롯 전체를 리롤한다.
 inline int count_matched_slots(const std::array<bool, 4>& matched) {
     int count = 0;
     for (bool m : matched) if (m) ++count;
@@ -203,22 +200,16 @@ inline int count_matched_slots(const std::array<bool, 4>& matched) {
 
 inline bool is_action_legal(
     const Biscuit& biscuit, int bg, int bl, const Goal& goal, int action,
-    int fixed_slot_mask = 0)
+    bool allow_general)
 {
     if (action < 0 || action >= N_ACTIONS) return false;
-
     const auto matched = get_matched_slots(biscuit, goal);
-    const int fixed_count = ((fixed_slot_mask & 1) != 0) +
-        ((fixed_slot_mask & 2) != 0) + ((fixed_slot_mask & 4) != 0) +
-        ((fixed_slot_mask & 8) != 0);
-
+    const int matched_count = count_matched_slots(matched);
     if (action == ACTION_STOP) return true;
-    if (action == ACTION_GENERAL)
-        return bg >= 1 && fixed_count == 1;
+    if (action == ACTION_GENERAL) return allow_general && bg >= 1;
     const int pos = action - ACTION_LIGHT_FIRST;
     return bl >= 1 && pos >= 0 && pos < 4 &&
-        matched_count > 0 && !matched[static_cast<size_t>(pos)] &&
-        (fixed_slot_mask & (1 << pos)) == 0;
+        matched_count > 0 && !matched[static_cast<size_t>(pos)];
 }
 
 // Open-loop MCTS: 노드는 고정된 비스킷 상태가 아니라 행동 이력을 나타낸다.
@@ -281,13 +272,16 @@ struct MCTSTree {
     bool has_attribute_damage;
     Biscuit initial_biscuit;
     int fixed_slot_mask;
+    bool allow_general;
 
     MCTSTree(std::vector<Node>& pool, const Biscuit& init,
-        int bg, int bl, const Goal& g, int mr, int fixed_mask = 0)
+        int bg, int bl, const Goal& g, int mr, int initial_mask = 0,
+        bool general_enabled = false)
         : nodes(pool), goal(g), max_rollout(mr), initial_bg(bg), initial_bl(bl),
           has_attribute_damage(std::any_of(g.begin(), g.end(),
               [](const GoalEntry& entry) { return entry.opt_idx == 11; })),
-          initial_biscuit(init), fixed_slot_mask(fixed_mask)
+          initial_biscuit(init), fixed_slot_mask(initial_mask),
+          allow_general(general_enabled)
     {
         nodes.emplace_back(); // root = empty action history
     }
@@ -339,7 +333,7 @@ struct MCTSTree {
 
     inline void apply_action(Biscuit& b, int& bg, int& bl, int action) const {
         if (action == ACTION_GENERAL) {
-            b = reroll_general(b, has_attribute_damage, fixed_slot_mask);
+            b = reroll_general(b, has_attribute_damage);
             --bg;
         } else if (action >= ACTION_LIGHT_FIRST && action <= ACTION_LIGHT_LAST) {
             b = reroll_light(b, action - ACTION_LIGHT_FIRST, has_attribute_damage);
@@ -353,10 +347,10 @@ struct MCTSTree {
         for (int step = 0; step < max_rollout; ++step) {
             std::array<int, 5> legal{};
             int legal_count = 0;
-            if (is_action_legal(b, bg, bl, goal, ACTION_GENERAL, fixed_slot_mask))
+            if (is_action_legal(b, bg, bl, goal, ACTION_GENERAL, allow_general))
                 legal[legal_count++] = ACTION_GENERAL;
             for (int a = ACTION_LIGHT_FIRST; a <= ACTION_LIGHT_LAST; ++a)
-                if (is_action_legal(b, bg, bl, goal, a, fixed_slot_mask))
+                if (is_action_legal(b, bg, bl, goal, a, allow_general))
                     legal[legal_count++] = a;
             if (legal_count == 0) break;
 
@@ -392,7 +386,7 @@ struct MCTSTree {
                 std::array<int, N_ACTIONS> legal{};
                 int legal_count = 0;
                 for (int a = 0; a < N_ACTIONS; ++a)
-                    if (is_action_legal(b, bg, bl, goal, a, fixed_slot_mask))
+                    if (is_action_legal(b, bg, bl, goal, a, allow_general))
                         legal[legal_count++] = a;
                 if (legal_count == 0) break;
 
@@ -522,7 +516,7 @@ struct MCTSTree {
             int q_light_count = 0;
 
             for (int a = 0; a < N_ACTIONS; ++a) {
-                if (!is_action_legal(b, bg, bl, goal, a, fixed_slot_mask)) continue;
+                if (!is_action_legal(b, bg, bl, goal, a, allow_general)) continue;
                 const int ci = node.children[a];
                 if (ci < 0 || nodes[ci].visits == 0) continue;
                 const float q = nodes[ci].value / static_cast<float>(nodes[ci].visits);
@@ -568,7 +562,7 @@ struct MCTSTree {
             if (idx < 0) break;
 
             bool has_legal_continue =
-                is_action_legal(b, bg, bl, goal, ACTION_GENERAL, fixed_slot_mask);
+                is_action_legal(b, bg, bl, goal, ACTION_GENERAL, allow_general);
             for (int a = ACTION_LIGHT_FIRST; a <= ACTION_LIGHT_LAST; ++a)
                 has_legal_continue = has_legal_continue ||
                     is_action_legal(b, bg, bl, goal, a, fixed_slot_mask);
@@ -936,7 +930,8 @@ struct MCTSConfig {
     int budget_l = 3000;
     int n_starts = 100000;
     int n_sim = 500;
-    int fixed_slots = 3;
+    int fixed_slots = 1;
+    bool allow_general = true;
     int max_rollout = 300;
     uint64_t seed = 20261123ULL;
     int goal_id = 0;
@@ -1156,7 +1151,7 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                 const int local_index = i - cfg.id_start;
                 MCTSTree tree(local_node_pool, inits[static_cast<size_t>(local_index)],
                     cfg.budget_g, cfg.budget_l, cfg.goal, cfg.max_rollout,
-                    fixed_masks[static_cast<size_t>(local_index)]);
+                    fixed_masks[static_cast<size_t>(local_index)], cfg.allow_general);
                 tree.run(cfg.n_sim);
 
                 auto recs = tree.extract_records(200);
@@ -1209,7 +1204,8 @@ static void print_usage() {
         "  --n_starts N        기본 100000\n"
         "  --n_sim N           기본 500\n"
         "  --seed N            재현 가능한 64-bit seed\n"
-        "  --fixed_slots N     고정 슬롯 모드 0=기존, 1/2=개별, 3=1개/2개 균형 혼합\n"
+        "  --fixed_slots N     초기 성공 슬롯 수 1 또는 2\n"
+        "  --allow_general 0|1 초기 성공 1개 조건에서 일반도우 허용 여부\n"
         "  --q1_compare        Q1-A/B paired fixed-policy experiment\n"
         "  --q1_out PATH       Q1 비교 CSV 출력 경로\n";
 }
@@ -1245,7 +1241,8 @@ int main(int argc, char* argv[]) {
     int tier_filter = -1, goal_filter = -1;
     int id_start = 0, id_end = -1;
     int n_starts = 100000, n_sim = 500;
-    int fixed_slots = 0;
+    int fixed_slots = 1;
+    bool allow_general = true;
     uint64_t base_seed = 20261123ULL;
     std::string out_path;
     std::string q1_out_path;
@@ -1270,6 +1267,7 @@ int main(int argc, char* argv[]) {
             else if (a == "--n_starts")       n_starts = std::stoi(need());
             else if (a == "--n_sim")          n_sim = std::stoi(need());
             else if (a == "--fixed_slots")     fixed_slots = std::stoi(need());
+            else if (a == "--allow_general")   allow_general = (std::stoi(need()) != 0);
             else if (a == "--seed")            base_seed = std::stoull(need());
             else if (a == "--q1_compare")       q1_compare = true;
             else if (a == "--q1_out")           q1_out_path = need();
@@ -1280,7 +1278,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (fixed_slots < 0 || fixed_slots > 3) { std::cerr << "[Error] --fixed_slots는 0, 1, 2, 3(혼합)만 허용합니다.\n"; return 2; }
+    if (fixed_slots < 1 || fixed_slots > 2) { std::cerr << "[Error] --fixed_slots는 초기 성공 슬롯 수 1 또는 2만 허용합니다.\n"; return 2; }
+    if (fixed_slots == 2 && allow_general) { std::cerr << "[Error] 초기 성공 2개 조건에서는 일반도우를 허용할 수 없습니다.\n"; return 2; }
     if (id_end < 0 || id_end > n_starts) id_end = n_starts;
     if (id_start < 0 || id_start >= id_end) {
         std::cerr << "[Error] 잘못된 id 범위: [" << id_start << ", " << id_end << ")\n";
@@ -1324,19 +1323,17 @@ int main(int argc, char* argv[]) {
         for (int gi = 0; gi < (int)GOALS.size(); ++gi) {
             if (goal_filter >= 0 && gi != goal_filter) continue;
 
-            if (fixed_slots > 0) {
-                int required_lines = 0;
-                for (const auto& entry : GOALS[gi]) required_lines += entry.required;
-                if ((fixed_slots == 3 && required_lines < 2) ||
-                    (fixed_slots != 3 && fixed_slots > required_lines)) {
-                    std::cout << "[Skip] Goal " << gi << " has only " << required_lines
-                              << " required line(s); cannot satisfy fixed-slot mode.\n";
-                    continue;
-                }
+            int required_lines = 0;
+            for (const auto& entry : GOALS[gi]) required_lines += entry.required;
+            if (fixed_slots > required_lines) {
+                std::cout << "[Skip] Goal " << gi << " cannot provide " << fixed_slots << " initial matches.\n";
+                continue;
             }
+            const std::string policy_name = fixed_slots == 1
+                ? (allow_general ? "one_general_light" : "one_light_only")
+                : "two_light_only";
             std::string filename = !out_path.empty() ? out_path
-                : (fixed_slots == 0 ? "biscuit_tier_" : "fixed" + std::string(fixed_slots == 3 ? "mixed" : std::to_string(fixed_slots)) + "_tier_")
-                  + std::to_string(ti) + "_goal_" + std::to_string(gi) + ".csv";
+                : policy_name + "_tier_" + std::to_string(ti) + "_goal_" + std::to_string(gi) + ".csv";
 
             MCTSConfig cfg;
             cfg.goal = GOALS[gi];
@@ -1348,6 +1345,7 @@ int main(int argc, char* argv[]) {
             cfg.n_starts = n_starts;
             cfg.n_sim = n_sim;
             cfg.fixed_slots = fixed_slots;
+            cfg.allow_general = allow_general;
             cfg.seed = base_seed;
             cfg.id_start = id_start;
             cfg.id_end = id_end;
