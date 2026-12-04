@@ -953,12 +953,13 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
             has_attribute_damage, cfg.seed);
         fixed_masks.assign(inits.size(), 0);
     } else {
-        inits.resize(static_cast<size_t>(cfg.id_end - cfg.id_start));
+        inits = generate_inits(cfg.init_biscuit, cfg.id_start, cfg.id_end,
+            has_attribute_damage, cfg.seed);
         fixed_masks.resize(inits.size(), 0);
         for (int local = 0; local < cfg.id_end - cfg.id_start; ++local) {
             const int id = cfg.id_start + local;
             tl_rng.reseed(mix_seed(cfg.seed ^ static_cast<uint64_t>(id) ^ 0x4649584544ULL));
-            Biscuit b{};
+            Biscuit b = inits[static_cast<size_t>(local)];
             std::array<int, 4> positions{0,1,2,3};
             for (int p = 3; p > 0; --p) std::swap(positions[p], positions[tl_rng.next_int(p + 1)]);
             std::vector<int> remaining;
@@ -989,8 +990,6 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                     OPT_VALS[entry.opt_idx][static_cast<size_t>(value_index)] };
                 mask |= (1 << pos);
             }
-            for (int k = cfg.fixed_slots; k < 4; ++k)
-                b[static_cast<size_t>(positions[k])] = sample_slot(has_attribute_damage);
             inits[static_cast<size_t>(local)] = b;
             fixed_masks[static_cast<size_t>(local)] = mask;
         }
