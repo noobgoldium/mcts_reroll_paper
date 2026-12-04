@@ -1,0 +1,69 @@
+name: Validate Initial-Match MCTS Policies
+
+on:
+  push:
+    branches: [feat/fixed-slot-mcts-dataset]
+    paths:
+      - "mcts_fixed_slots.cpp"
+      - ".github/workflows/fixed-slot-mcts.yml"
+      - ".github/workflows/validate-fixed-slot-mcts.yml"
+      - "merge_fixed_slot_chunks.py"
+  pull_request:
+    branches: [main]
+    paths:
+      - "mcts_fixed_slots.cpp"
+      - ".github/workflows/fixed-slot-mcts.yml"
+      - ".github/workflows/validate-fixed-slot-mcts.yml"
+      - "merge_fixed_slot_chunks.py"
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/fixed-slot-mcts-dataset
+      - name: Repair Ubuntu mirror and install GCC 14
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
+          fi
+          if [ -f /etc/apt/sources.list ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
+          fi
+          if [ -d /etc/apt/sources.list.d ]; then
+            sudo grep -RIl 'http://azure.archive.ubuntu.com/ubuntu' /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
+          fi
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 g++-14
+      - name: Compile
+        run: g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
+      - name: Smoke-test all three experimental policies
+        run: |
+          set -euo pipefail
+          run_case() {
+            local matches="$1" general="$2" goal="$3" name="$4"
+            ./mcts_fixed_slots --tier 4 --goal "$goal" --id_start 0 --id_end 4 --n_starts 4 --n_sim 100 --fixed_slots "$matches" --allow_general "$general" --seed 20261123 --out "$name.csv"
+            python3 - "$name.csv" "$matches" <<'PY'
+          import csv,sys
+          path,expected=sys.argv[1],int(sys.argv[2])
+          with open(path,newline="") as f: rows=list(csv.DictReader(f))
+          assert rows, f"{path}: no rows"
+          initial={}
+          for r in rows:
+              if int(r["decision_step"])==0:
+                  initial[int(r["biscuit_id"])]=(int(r["matched_count"]),int(r["fixed_slot_mask"]).bit_count())
+          assert len(initial)==4, initial
+          assert all(x==(expected,expected) for x in initial.values()), initial
+          print("PASS",path,initial)
+          PY
+          }
+          run_case 1 1 8 one_general_light
+          run_case 1 0 8 one_light_only
+          run_case 2 0 8 two_light_only
+      - name: Validate merge script syntax
+        run: python3 -m py_compile merge_fixed_slot_chunks.py
