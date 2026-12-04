@@ -1,0 +1,95 @@
+name: Generate Fixed-Slot Policy Chunk
+
+on:
+  workflow_call:
+    inputs:
+      tier: { required: true, type: string }
+      goal: { required: true, type: string }
+      chunk: { required: true, type: string }
+      chunk_size: { required: true, type: string }
+      seed: { required: true, type: string }
+      n_sim: { required: true, type: string }
+      policy: { required: true, type: string }
+      initial_matches: { required: true, type: string }
+      allow_general: { required: true, type: string }
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    concurrency:
+      group: initmatch-${{ inputs.policy }}-t${{ inputs.tier }}-g${{ inputs.goal }}-c${{ inputs.chunk }}
+      cancel-in-progress: false
+    env:
+      TIER: ${{ inputs.tier }}
+      GOAL: ${{ inputs.goal }}
+      CHUNK: ${{ inputs.chunk }}
+      CHUNK_SIZE: ${{ inputs.chunk_size }}
+      SEED: ${{ inputs.seed }}
+      N_SIM: ${{ inputs.n_sim }}
+      POLICY: ${{ inputs.policy }}
+      INITIAL_MATCHES: ${{ inputs.initial_matches }}
+      ALLOW_GENERAL: ${{ inputs.allow_general }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/fixed-slot-mcts-dataset
+
+      - name: Repair Ubuntu mirrors and install GCC 14
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
+          fi
+          if [ -f /etc/apt/sources.list ]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
+          fi
+          if [ -d /etc/apt/sources.list.d ]; then
+            sudo grep -RIl 'http://azure.archive.ubuntu.com/ubuntu' /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
+          fi
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get install -y -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 g++-14
+
+      - name: Compile isolated engine
+        run: g++-14 -O3 -march=native -flto -funroll-loops -pipe -std=c++26 -pthread mcts_fixed_slots.cpp -o mcts_fixed_slots
+
+      - name: Smoke-test selected policy
+        run: |
+          ./mcts_fixed_slots --tier "$TIER" --goal "$GOAL" --id_start 0 --id_end 3 --n_starts 3 --n_sim 60 --fixed_slots "$INITIAL_MATCHES" --allow_general "$ALLOW_GENERAL" --seed "$SEED" --out smoke.csv
+          python3 - "$INITIAL_MATCHES" <<'PY'
+          import csv,sys
+          expected=int(sys.argv[1])
+          with open("smoke.csv",newline="") as f: rows=list(csv.DictReader(f))
+          assert rows, "no decision rows"
+          first={}
+          for r in rows:
+              bid=int(r["biscuit_id"])
+              if int(r["decision_step"])==0:
+                  first[bid]=(int(r["matched_count"]),int(r["fixed_slot_mask"]).bit_count())
+          assert len(first)==3, first
+          assert all(m==expected and bits==expected for m,bits in first.values()), first
+          print("initial-state smoke test passed:", first)
+          PY
+          rm smoke.csv
+
+      - name: Generate policy chunk
+        run: |
+          ID_START=$(( CHUNK * CHUNK_SIZE ))
+          ID_END=$(( (CHUNK + 1) * CHUNK_SIZE ))
+          mkdir -p out
+          timeout --signal=TERM --kill-after=5m 120m ./mcts_fixed_slots \
+            --tier "$TIER" --goal "$GOAL" \
+            --id_start "$ID_START" --id_end "$ID_END" --n_starts "$ID_END" \
+            --n_sim "$N_SIM" --fixed_slots "$INITIAL_MATCHES" \
+            --allow_general "$ALLOW_GENERAL" --seed "$SEED" \
+            --out "out/exp_${POLICY}_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ inputs.policy }}-t${{ inputs.tier }}-g${{ inputs.goal }}-c${{ inputs.chunk }}
+          path: out/*.csv
+          retention-days: 90
+          if-no-files-found: ignore
