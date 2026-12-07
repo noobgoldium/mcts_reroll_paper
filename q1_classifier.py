@@ -305,19 +305,33 @@ def train_stage(
     stale       = 0
     history     = []
 
-    # 이전 체크포인트 이어받기
+    # 체크포인트 이어받기
     if resume_path and Path(resume_path).exists():
         ckpt = torch.load(resume_path, map_location=device)
-        model.load_state_dict(ckpt["model_state"])
-        if "optimizer_state" in ckpt:
-            optimizer.load_state_dict(ckpt["optimizer_state"])
-        if "scheduler_state" in ckpt:
-            scheduler.load_state_dict(ckpt["scheduler_state"])
-        best_f1    = ckpt.get("best_val_macro_f1", -1.0)
-        best_epoch = ckpt.get("best_epoch", 0)
-        history    = ckpt.get("history", [])
-        # 이전 단계 체크포인트이면 epoch은 1부터 다시
-        print(f"체크포인트 로드: {resume_path} (이전 best_f1={best_f1:.4f})", flush=True)
+        ckpt_stage = ckpt.get("stage", None)
+
+        if ckpt_stage == stage:
+            # ── 같은 단계 이어받기: 모든 상태 복원 ──────────────────────
+            model.load_state_dict(ckpt["model_state"])
+            if "optimizer_state" in ckpt:
+                optimizer.load_state_dict(ckpt["optimizer_state"])
+            if "scheduler_state" in ckpt:
+                scheduler.load_state_dict(ckpt["scheduler_state"])
+            start_epoch = ckpt["epoch"] + 1
+            best_f1     = ckpt.get("best_val_macro_f1", -1.0)
+            best_epoch  = ckpt.get("best_epoch", 0)
+            stale       = ckpt.get("stale", 0)
+            history     = ckpt.get("history", [])
+            # best_state 복원 (best_epoch 시점의 가중치)
+            best_state  = ckpt.get("best_model_state", None)
+            print(f"[이어받기] 같은 단계 — epoch {start_epoch}부터 재개 "
+                  f"(best_f1={best_f1:.4f}, stale={stale})", flush=True)
+        else:
+            # ── 이전 단계 이어받기: 모델 가중치(두뇌)만, 옵티마이저 리셋 ──
+            model.load_state_dict(ckpt["model_state"])
+            start_epoch = 1
+            print(f"[이어받기] 이전 단계({ckpt_stage}) 가중치 로드 → "
+                  f"epoch 1부터 새 단계 시작", flush=True)
 
     ckpt_path = output_dir / f"checkpoint_stage_{stage}.pt"
 
@@ -356,14 +370,16 @@ def train_stage(
         else:
             stale += 1
 
-        # epoch마다 체크포인트 저장
+        # epoch마다 체크포인트 저장 (6시간 초과 시 이어받기용)
         torch.save({
             "stage": stage, "epoch": epoch,
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict(),
             "best_val_macro_f1": best_f1,
+            "best_model_state": best_state,   # best epoch 가중치
             "best_epoch": best_epoch,
+            "stale": stale,
             "history": history,
             "classes": classes,
             "scaler_mean": scaler.mean_.tolist(),

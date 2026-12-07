@@ -23,6 +23,11 @@ on:
         required: true
         default: "42"
         type: string
+      resume_run_id:
+        description: "이어받을 run ID (6시간 초과 후 재시작 시 입력, 비우면 처음부터)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -58,12 +63,27 @@ jobs:
           mkdir -p parquet
           python preprocess.py --csv-dir merged --out-dir parquet --group baseline
 
+      - name: Download resume checkpoint (baseline)
+        if: ${{ inputs.resume_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: stage1-baseline-${{ inputs.resume_run_id }}
+          path: resume_ckpt
+        continue-on-error: true
+
       - name: Train baseline
         run: |
           mkdir -p training_output
+          RESUME=""
+          if [ -f resume_ckpt/checkpoint_stage_baseline.pt ]; then
+            cp resume_ckpt/checkpoint_stage_baseline.pt training_output/
+            RESUME="--resume training_output/checkpoint_stage_baseline.pt"
+            echo "이어받기: resume_ckpt/checkpoint_stage_baseline.pt"
+          fi
           python q1_classifier.py \
             --parquet-dir parquet \
             --stage baseline \
+            $RESUME \
             --epochs "${{ inputs.epochs }}" \
             --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" \
@@ -123,12 +143,29 @@ jobs:
         run: |
           python preprocess.py --csv-dir merged --out-dir parquet --group fixed_1
 
-      - name: Train baseline+fixed_1 (resume from baseline)
+      - name: Download resume checkpoint (fixed_1)
+        if: ${{ inputs.resume_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: stage2-fixed1-${{ inputs.resume_run_id }}
+          path: resume_ckpt
+        continue-on-error: true
+
+      - name: Train baseline+fixed_1
         run: |
+          # 같은 단계 이어받기 우선, 없으면 이전 단계(baseline) 사용
+          if [ -f resume_ckpt/checkpoint_stage_fixed_1.pt ]; then
+            cp resume_ckpt/checkpoint_stage_fixed_1.pt training_output/
+            RESUME="--resume training_output/checkpoint_stage_fixed_1.pt"
+            echo "이어받기: fixed_1 체크포인트"
+          else
+            RESUME="--resume training_output/checkpoint_stage_baseline.pt"
+            echo "이전 단계: baseline 가중치"
+          fi
           python q1_classifier.py \
             --parquet-dir parquet \
             --stage fixed_1 \
-            --resume training_output/checkpoint_stage_baseline.pt \
+            $RESUME \
             --epochs "${{ inputs.epochs }}" \
             --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" \
@@ -190,12 +227,28 @@ jobs:
         run: |
           python preprocess.py --csv-dir merged --out-dir parquet --group fixed_2
 
-      - name: Train +fixed_2 (resume from fixed_1)
+      - name: Download resume checkpoint (fixed_2)
+        if: ${{ inputs.resume_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: stage3-fixed2-${{ inputs.resume_run_id }}
+          path: resume_ckpt
+        continue-on-error: true
+
+      - name: Train +fixed_2
         run: |
+          if [ -f resume_ckpt/checkpoint_stage_fixed_2.pt ]; then
+            cp resume_ckpt/checkpoint_stage_fixed_2.pt training_output/
+            RESUME="--resume training_output/checkpoint_stage_fixed_2.pt"
+            echo "이어받기: fixed_2 체크포인트"
+          else
+            RESUME="--resume training_output/checkpoint_stage_fixed_1.pt"
+            echo "이전 단계: fixed_1 가중치"
+          fi
           python q1_classifier.py \
             --parquet-dir parquet \
             --stage fixed_2 \
-            --resume training_output/checkpoint_stage_fixed_1.pt \
+            $RESUME \
             --epochs "${{ inputs.epochs }}" \
             --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" \
@@ -249,12 +302,28 @@ jobs:
           cp stage3/*.parquet parquet/
           cp stage3/checkpoint_stage_fixed_2.pt training_output/
 
-      - name: Train mixed random sample (resume from fixed_2)
+      - name: Download resume checkpoint (mixed)
+        if: ${{ inputs.resume_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: mcts-policy-final-${{ inputs.resume_run_id }}
+          path: resume_ckpt
+        continue-on-error: true
+
+      - name: Train mixed random sample
         run: |
+          if [ -f resume_ckpt/checkpoint_stage_mixed.pt ]; then
+            cp resume_ckpt/checkpoint_stage_mixed.pt training_output/
+            RESUME="--resume training_output/checkpoint_stage_mixed.pt"
+            echo "이어받기: mixed 체크포인트"
+          else
+            RESUME="--resume training_output/checkpoint_stage_fixed_2.pt"
+            echo "이전 단계: fixed_2 가중치"
+          fi
           python q1_classifier.py \
             --parquet-dir parquet \
             --stage mixed \
-            --resume training_output/checkpoint_stage_fixed_2.pt \
+            $RESUME \
             --epochs "${{ inputs.epochs }}" \
             --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" \
@@ -266,6 +335,7 @@ jobs:
           name: mcts-policy-final-${{ github.run_number }}
           path: |
             training_output/mcts_policy_mlp_mixed.pt
+            training_output/checkpoint_stage_mixed.pt
             training_output/metrics_mixed.json
             training_output/history_baseline.csv
             training_output/history_fixed_1.csv
