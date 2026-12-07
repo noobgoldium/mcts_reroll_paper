@@ -123,16 +123,20 @@ def main():
     parser.add_argument("--csv-dir", default="merged")
     parser.add_argument("--out-dir", default="parquet")
     parser.add_argument("--chunksize", type=int, default=100_000)
+    parser.add_argument("--group", choices=list(GROUPS.keys()),
+                        default=None, help="변환할 그룹 1개만 지정 (기본: 전체)")
     args = parser.parse_args()
 
+    targets = {args.group: GROUPS[args.group]} if args.group else GROUPS
+
     total = 0
-    for name, pattern in GROUPS.items():
+    for name, pattern in targets.items():
         print(f"\n[{name}] {pattern}")
         out_path = Path(args.out_dir) / f"{name}.parquet"
         n = convert_group(args.csv_dir, pattern, out_path, args.chunksize)
         total += n
 
-    print(f"\n완료: 전체 유효 행 {total:,}")
+    print(f"\n완료: 유효 행 {total:,}")
 
 
 if __name__ == "__main__":
