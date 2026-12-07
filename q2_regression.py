@@ -58,10 +58,14 @@ def _required_columns():
 
 
 def load_slot_events(csv_dir):
-    files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*.csv")))
+    files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*_goal_*_merged.csv")))
+    if not files:
+        # chunk 단위 CSV (merged 전) fallback
+        files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*.csv")))
     if not files:
         raise FileNotFoundError(
-            f"CSV 없음: {csv_dir}/biscuit_tier_*.csv"
+            f"CSV 없음: {csv_dir}/biscuit_tier_*_goal_*_merged.csv "
+            f"또는 {csv_dir}/biscuit_tier_*.csv"
         )
 
     frames = []
@@ -239,7 +243,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="86열 MCTS CSV의 슬롯별 빛도우 매칭 점수와 Feynman 기준 비교"
     )
-    parser.add_argument("--csv-dir", default=".")
+    parser.add_argument("--csv-dir", default="merged")
     parser.add_argument("--bootstrap", type=int, default=2000)
     parser.add_argument("--min-episodes-per-point", type=int, default=20)
     parser.add_argument("--output-prefix", default="q2")
