@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Memory-bounded MCTS best_action policy imitation training.
+"""[정책 모방 학습] MCTS best_action imitation — Q1/Q2 분석과 무관.
+
+Q1/Q2는 통계 분석(q1_matched_at_switch_analysis.py, q2_regression.py)으로 답을 내고,
+이 파일은 MCTS 없이 실시간으로 행동을 결정하는 MLP 정책 모델을 만든다.
+train-policy.yml 에서 호출되며 Q1/Q2 데이터를 재활용한다.
 
 Parquet 파일을 읽어 단계별로 학습한다.
   단계 1 (baseline): biscuit_tier_*_goal_*_merged.csv → baseline.parquet
