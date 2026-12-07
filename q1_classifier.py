@@ -69,25 +69,36 @@ def valid_chunk(chunk: pd.DataFrame) -> pd.DataFrame:
     return chunk.loc[finite].copy()
 
 
-def discover_files(directory: Path) -> list[str]:
-    files = sorted(glob.glob(str(directory / "biscuit_tier_*_goal_*_merged.csv")))
-    if len(files) != 50:
+def discover_files(directory: Path, include_fixed_slot_data: bool = False) -> list[str]:
+    baseline = sorted(glob.glob(str(directory / "biscuit_tier_*_goal_*_merged.csv")))
+    if len(baseline) != 50:
         raise RuntimeError(
-            f"Expected 50 merged CSVs (5 tiers x 10 goals), found {len(files)}"
+            f"Expected 50 baseline CSVs (5 tiers x 10 goals), found {len(baseline)}"
         )
-    expected = None
+
+    fixed = []
+    if include_fixed_slot_data:
+        fixed_1 = sorted(glob.glob(str(directory / "fixed_1_tier_*_goal_*.csv")))
+        fixed_2 = sorted(glob.glob(str(directory / "fixed_2_tier_*_goal_*.csv")))
+        if len(fixed_1) != 50 or len(fixed_2) != 50:
+            raise RuntimeError(
+                "Expected 50 fixed_1 and 50 fixed_2 CSVs "
+                f"(5 tiers x 10 goals each), found {len(fixed_1)} and {len(fixed_2)}"
+            )
+        fixed = fixed_1 + fixed_2
+
+    files = baseline + fixed
     for filename in files:
         header = pd.read_csv(filename, nrows=0).columns.tolist()
         missing = set(REQUIRED) - set(header)
         if missing:
-            raise ValueError(f"{filename}: missing columns {sorted(missing)}")
-        if len(header) != 86:
-            raise ValueError(f"{filename}: expected 86 columns, found {len(header)}")
-        if expected is None:
-            expected = header
-        elif header != expected:
-            raise ValueError(f"{filename}: CSV schema mismatch")
-    print(f"Validated {len(files)} CSV headers (86 columns each).", flush=True)
+            raise ValueError(f"{filename}: missing required training columns {sorted(missing)}")
+
+    print(
+        f"Validated {len(baseline)} baseline CSVs and {len(fixed)} fixed-slot CSVs; "
+        f"training columns={len(REQUIRED)} (extra metadata columns are ignored).",
+        flush=True,
+    )
     return files
 
 
@@ -227,6 +238,10 @@ def main():
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--num-threads", type=int, default=2)
     parser.add_argument("--patience", type=int, default=8)
+    parser.add_argument(
+        "--include-fixed-slot-data", action="store_true",
+        help="Add fixed_1/fixed_2 CSVs as extra training observations.",
+    )
     args = parser.parse_args()
     if args.epochs < 1 or args.batch_size < 2 or args.chunksize < 1 or args.num_threads < 1 or args.patience < 1:
         parser.error("epochs/chunksize/num-threads > 0 and batch-size >= 2 required")
@@ -235,7 +250,7 @@ def main():
     torch.set_num_threads(args.num_threads)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    files = discover_files(args.csv_dir)
+    files = discover_files(args.csv_dir, args.include_fixed_slot_data)
     raw_rows, valid_rows = count_valid_rows(files, args.chunksize)
     print(
         f"Dataset scan complete: raw={raw_rows:,}; valid={valid_rows:,}; "
