@@ -42,7 +42,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy pandas
+          python -m pip install numpy pandas matplotlib
 
       - name: Verify merged CSVs (LFS)
         run: |
@@ -75,11 +75,19 @@ jobs:
             --min-episodes-per-point "${{ inputs.min_episodes_per_point }}" \
             --output-prefix "out/${{ inputs.output_prefix }}"
 
+      - name: Plot Q2 results
+        run: |
+          python plot_results.py \
+            --q2 "out/${{ inputs.output_prefix }}_curve_by_remaining.csv" \
+            --out-dir out
+
       - name: Upload Q2 results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: q2-merged-results-${{ github.run_number }}
-          path: out/${{ inputs.output_prefix }}_*.csv
+          path: |
+            out/${{ inputs.output_prefix }}_*.csv
+            out/q2_plot.png
           retention-days: 90
           if-no-files-found: warn
