@@ -37,7 +37,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy pandas
+          python -m pip install numpy pandas matplotlib
 
       - name: Verify merged CSVs (LFS)
         run: |
@@ -71,11 +71,17 @@ jobs:
             --bootstrap "${{ inputs.bootstrap }}" \
             --seed "${{ inputs.seed }}"
 
+      - name: Plot Q1 results
+        run: |
+          python plot_results.py --q1 out/q1_switch_summary.csv --out-dir out
+
       - name: Upload Q1 results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: q1-switch-analysis-${{ github.run_number }}
-          path: out/q1_switch_summary.csv
+          path: |
+            out/q1_switch_summary.csv
+            out/q1_plot.png
           retention-days: 90
           if-no-files-found: warn
