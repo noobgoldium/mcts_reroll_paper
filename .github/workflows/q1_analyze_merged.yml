@@ -1,0 +1,81 @@
+name: Q1 Analysis (Merged LFS Data)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: "Bootstrap 반복 횟수"
+        required: true
+        default: "5000"
+        type: string
+      seed:
+        description: "재현 가능한 seed"
+        required: true
+        default: "42"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository with Git LFS data
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pandas
+
+      - name: Verify merged CSVs (LFS)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+
+          root = Path("merged")
+          files = sorted(root.glob("biscuit_tier_*_goal_*_merged.csv"))
+          if not files:
+              sys.exit("merged/ 에서 CSV를 찾을 수 없습니다.")
+
+          lfs_files = []
+          for f in files:
+              with f.open("rb") as fh:
+                  if fh.readline().startswith(b"version https://git-lfs.github.com/spec/v1"):
+                      lfs_files.append(str(f))
+          if lfs_files:
+              sys.exit(f"LFS 포인터가 내려받아지지 않은 파일 {len(lfs_files)}개: {lfs_files[:5]}")
+
+          total = sum(f.stat().st_size for f in files)
+          print(f"CSV {len(files)}개 확인 완료; 총 {total:,} bytes")
+          PY
+
+      - name: Run Q1 switch analysis
+        run: |
+          mkdir -p out
+          python q1_matched_at_switch_analysis.py \
+            --csv-dir merged \
+            --output out/q1_switch_summary.csv \
+            --bootstrap "${{ inputs.bootstrap }}" \
+            --seed "${{ inputs.seed }}"
+
+      - name: Upload Q1 results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: q1-switch-analysis-${{ github.run_number }}
+          path: out/q1_switch_summary.csv
+          retention-days: 90
+          if-no-files-found: warn
