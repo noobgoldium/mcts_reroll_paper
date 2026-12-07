@@ -58,42 +58,64 @@ def valid_chunk(chunk: pd.DataFrame) -> pd.DataFrame:
 
 def convert_group(csv_dir: str, pattern: str, out_path: Path,
                   chunksize: int) -> int:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
     files = sorted(glob.glob(os.path.join(csv_dir, pattern)))
     if not files:
         print(f"  파일 없음: {pattern} — 건너뜀")
         return 0
 
-    frames = []
-    total_raw = total_valid = 0
-    for i, path in enumerate(files, 1):
-        for chunk in pd.read_csv(path, usecols=REQUIRED, chunksize=chunksize):
-            total_raw += len(chunk)
-            clean = valid_chunk(chunk)
-            if not clean.empty:
-                frames.append(clean)
-            total_valid += len(clean)
-        print(f"  [{i}/{len(files)}] {os.path.basename(path)} "
-              f"raw={total_raw:,} valid={total_valid:,}", flush=True)
+    # 스키마 고정 (청크마다 타입 일관성 보장)
+    schema = pa.schema([
+        ("state_progress_mean", pa.float32()),
+        ("state_matched_mean",  pa.float32()),
+        ("state_bg_mean",       pa.float32()),
+        ("state_bl_mean",       pa.float32()),
+        ("state_score_mean",    pa.float32()),
+        ("resource_tier",       pa.uint8()),
+        ("goal_id",             pa.uint8()),
+        ("best_action",         pa.uint8()),
+        ("biscuit_id",          pa.int64()),
+        ("state_samples",       pa.float32()),
+        ("terminal_reason",     pa.float32()),
+    ])
 
-    if not frames:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    total_raw = total_valid = 0
+
+    # ParquetWriter: 청크마다 append → concat 없음, RAM = 청크 1개분만 사용
+    with pq.ParquetWriter(str(out_path), schema, compression="snappy") as writer:
+        for i, path in enumerate(files, 1):
+            for chunk in pd.read_csv(path, usecols=REQUIRED, chunksize=chunksize):
+                total_raw += len(chunk)
+                clean = valid_chunk(chunk)
+                if clean.empty:
+                    continue
+                # 타입 변환
+                clean["resource_tier"] = clean["resource_tier"].astype("uint8")
+                clean["goal_id"]       = clean["goal_id"].astype("uint8")
+                clean["best_action"]   = clean["best_action"].astype("uint8")
+                clean["biscuit_id"]    = clean["biscuit_id"].astype("int64")
+                for col in ["state_progress_mean", "state_matched_mean",
+                            "state_bg_mean", "state_bl_mean", "state_score_mean",
+                            "state_samples", "terminal_reason"]:
+                    clean[col] = clean[col].astype("float32")
+                table = pa.Table.from_pandas(clean[list(schema.names)],
+                                             schema=schema, preserve_index=False)
+                writer.write_table(table)
+                total_valid += len(clean)
+            print(f"  [{i}/{len(files)}] {os.path.basename(path)} "
+                  f"raw={total_raw:,} valid={total_valid:,}", flush=True)
+
+    if total_valid == 0:
+        out_path.unlink(missing_ok=True)
         print(f"  유효 행 없음: {pattern}")
         return 0
 
-    df = pd.concat(frames, ignore_index=True)
-    # 타입 최적화
-    df["resource_tier"] = df["resource_tier"].astype("uint8")
-    df["goal_id"]       = df["goal_id"].astype("uint8")
-    df["best_action"]   = df["best_action"].astype("uint8")
-    df["biscuit_id"]    = df["biscuit_id"].astype("int64")
-    for col in ["state_progress_mean", "state_matched_mean", "state_bg_mean",
-                "state_bl_mean", "state_score_mean"]:
-        df[col] = df[col].astype("float32")
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(out_path, index=False, engine="pyarrow", compression="snappy")
     size_mb = out_path.stat().st_size / 1024 / 1024
-    print(f"  → {out_path} ({len(df):,}행, {size_mb:.1f} MB)")
-    return len(df)
+    print(f"  → {out_path} ({total_valid:,}행, {size_mb:.1f} MB)")
+    return total_valid
 
 
 def main():
