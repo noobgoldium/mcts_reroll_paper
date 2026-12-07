@@ -73,32 +73,88 @@ def seed_all(seed: int) -> None:
 
 # ── 데이터 로드 ──────────────────────────────────────────────────────────────
 
-def load_parquet(parquet_dir: Path, stage: str) -> pd.DataFrame:
+def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path):
+    """Parquet → numpy memmap 변환. 이미 변환된 경우 재사용."""
+    import pyarrow.parquet as pq
+
     files = STAGE_FILES.get(stage)
     if files is None:
         raise ValueError(f"알 수 없는 stage: {stage}. 선택: {list(STAGE_FILES)}")
 
-    frames = []
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    mmap_path = cache_dir / f"{stage}.mmap"
+    meta_path = cache_dir / f"{stage}.meta.npy"
+
+    # 캐시 히트
+    if mmap_path.exists() and meta_path.exists():
+        meta = np.load(meta_path, allow_pickle=True).item()
+        n = meta["n"]
+        print(f"  memmap 캐시 로드: {mmap_path} ({n:,}행)", flush=True)
+        cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(n, 5))
+        tier_arr   = meta["tier"]
+        goal_arr   = meta["goal"]
+        action_arr = meta["action"]
+        bid_arr    = meta["bid"]
+        return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, n
+
+    # 1회 스캔: 총 행 수 파악
+    total = 0
     for fname in files:
         path = parquet_dir / fname
         if not path.exists():
-            raise FileNotFoundError(f"Parquet 없음: {path}. preprocess.py를 먼저 실행하세요.")
-        df = pd.read_parquet(path, columns=REQUIRED, engine="pyarrow")
-        frames.append(df)
-        print(f"  로드: {path.name} ({len(df):,}행)", flush=True)
+            raise FileNotFoundError(f"Parquet 없음: {path}")
+        pf = pq.ParquetFile(path)
+        for rg in range(pf.num_row_groups):
+            total += pf.metadata.row_group(rg).num_rows
 
-    df = pd.concat(frames, ignore_index=True)
-    # 유효성 재확인 (전처리에서 이미 했지만 혼합 단계에서 한 번 더)
-    mask = (
-        (df["state_samples"] > 0)
-        & (df["terminal_reason"] == 0)
-        & df["best_action"].between(0, 5)
-        & df["resource_tier"].between(0, 4)
-        & df["goal_id"].between(0, 9)
-    )
-    df = df.loc[mask].reset_index(drop=True)
-    print(f"  합계: {len(df):,}행", flush=True)
-    return df
+    print(f"  총 행 수 스캔: {total:,}", flush=True)
+
+    # memmap 할당 (연속 열: float32 × 5)
+    cont_arr   = np.memmap(mmap_path, dtype="float32", mode="w+", shape=(total, 5))
+    tier_arr   = np.empty(total, dtype=np.uint8)
+    goal_arr   = np.empty(total, dtype=np.uint8)
+    action_arr = np.empty(total, dtype=np.uint8)
+    bid_arr    = np.empty(total, dtype=np.int64)
+
+    ptr = 0
+    for fname in files:
+        path = parquet_dir / fname
+        pf = pq.ParquetFile(path)
+        for batch in pf.iter_batches(batch_size=200_000, columns=REQUIRED):
+            df = batch.to_pandas()
+            mask = (
+                (df["state_samples"] > 0)
+                & (df["terminal_reason"] == 0)
+                & df["best_action"].between(0, 5)
+                & df["resource_tier"].between(0, 4)
+                & df["goal_id"].between(0, 9)
+            )
+            df = df.loc[mask]
+            n = len(df)
+            if n == 0:
+                continue
+            cont_arr[ptr:ptr+n] = df[CONTINUOUS].to_numpy(dtype=np.float32)
+            tier_arr  [ptr:ptr+n] = df["resource_tier"].to_numpy(dtype=np.uint8)
+            goal_arr  [ptr:ptr+n] = df["goal_id"].to_numpy(dtype=np.uint8)
+            action_arr[ptr:ptr+n] = df["best_action"].to_numpy(dtype=np.uint8)
+            bid_arr   [ptr:ptr+n] = df["biscuit_id"].to_numpy(dtype=np.int64)
+            ptr += n
+        print(f"  {fname}: ptr={ptr:,}", flush=True)
+
+    # 실제 유효 행만 슬라이스
+    cont_arr.flush()
+    cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(ptr, 5))
+    tier_arr   = tier_arr[:ptr]
+    goal_arr   = goal_arr[:ptr]
+    action_arr = action_arr[:ptr]
+    bid_arr    = bid_arr[:ptr]
+
+    np.save(meta_path, {
+        "n": ptr, "tier": tier_arr, "goal": goal_arr,
+        "action": action_arr, "bid": bid_arr,
+    })
+    print(f"  memmap 완료: {ptr:,}행", flush=True)
+    return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, ptr
 
 
 # ── 분할 ────────────────────────────────────────────────────────────────────
@@ -182,7 +238,7 @@ def predict(model, loader, device):
 # ── 학습 루프 ────────────────────────────────────────────────────────────────
 
 def train_stage(
-    df: pd.DataFrame,
+    parquet_dir: Path,
     stage: str,
     output_dir: Path,
     resume_path: str | None,
@@ -198,19 +254,24 @@ def train_stage(
     output_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
 
-    # numpy 배열로 변환
-    cont_arr   = df[CONTINUOUS].to_numpy(dtype=np.float32)
-    tier_arr   = df["resource_tier"].to_numpy(dtype=np.uint8)
-    goal_arr   = df["goal_id"].to_numpy(dtype=np.uint8)
-    action_arr = df["best_action"].to_numpy(dtype=np.uint8)
+    cache_dir = output_dir / "mmap_cache"
+    cont_arr, tier_arr, goal_arr, action_arr, bid_arr, n_rows = \
+        load_parquet_to_memmap(parquet_dir, stage, cache_dir)
 
-    train_idx, val_idx, test_idx = make_split(df, seed)
+    # make_split용 임시 DataFrame (가벼운 컬럼만)
+    df_split = pd.DataFrame({
+        "resource_tier": tier_arr,
+        "goal_id":       goal_arr,
+        "biscuit_id":    bid_arr,
+        "best_action":   action_arr,
+    })
+    train_idx, val_idx, test_idx = make_split(df_split, seed)
     print(f"Split — train:{len(train_idx):,} val:{len(val_idx):,} test:{len(test_idx):,}", flush=True)
 
-    # 스케일러: train 셋에서만 fit
+    # 스케일러: train 셋에서만 fit (memmap 슬라이싱은 복사 발생 → 배치 단위)
     scaler = StandardScaler()
     for start in range(0, len(train_idx), 100_000):
-        scaler.partial_fit(cont_arr[train_idx[start:start + 100_000]])
+        scaler.partial_fit(np.array(cont_arr[train_idx[start:start + 100_000]]))
     scale = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
 
     classes = sorted(np.unique(action_arr).astype(int).tolist())
@@ -380,10 +441,9 @@ def main():
     args = parser.parse_args()
 
     print(f"=== 단계: {args.stage} ===", flush=True)
-    df = load_parquet(args.parquet_dir, args.stage)
 
     train_stage(
-        df=df,
+        parquet_dir=args.parquet_dir,
         stage=args.stage,
         output_dir=args.output_dir,
         resume_path=args.resume,
