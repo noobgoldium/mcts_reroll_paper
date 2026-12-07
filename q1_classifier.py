@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
 """Memory-bounded MCTS best_action policy imitation training.
 
-CSV data is scanned twice and stored in disk-backed NumPy memmaps. Only mini-batches
-are materialized in RAM. Episode-safe splitting preserves repeated observations.
+Parquet 파일을 읽어 단계별로 학습한다.
+  단계 1 (baseline): biscuit_tier_*_goal_*_merged.csv → baseline.parquet
+  단계 2 (fixed_1):  fixed_1_tier_*_goal_*.csv        → fixed_1.parquet
+  단계 3 (fixed_2):  fixed_2_tier_*_goal_*.csv        → fixed_2.parquet
+  단계 4 (mixed):    baseline + fixed_1 + fixed_2 혼합
+
+각 단계는 이전 단계의 체크포인트를 이어받아 학습하고
+training_output/checkpoint_stage<N>.pt 로 저장한다.
+
+Usage:
+  python q1_classifier.py \\
+      --parquet-dir parquet \\
+      --stage baseline \\
+      --resume training_output/checkpoint_stage1.pt  # 선택적
 """
 from __future__ import annotations
 
 import argparse
-import csv
-import glob
 import json
 import os
 import random
-import tempfile
 import time
 from pathlib import Path
 
@@ -38,11 +47,22 @@ REQUIRED = CONTINUOUS + [
     "state_samples", "terminal_reason",
 ]
 ACTIONS = {
-    0: "GENERAL_REROLL", 1: "LIGHT_REROLL_SLOT_0",
-    2: "LIGHT_REROLL_SLOT_1", 3: "LIGHT_REROLL_SLOT_2",
-    4: "LIGHT_REROLL_SLOT_3", 5: "STOP",
+    0: "GENERAL_REROLL",
+    1: "LIGHT_REROLL_SLOT_0",
+    2: "LIGHT_REROLL_SLOT_1",
+    3: "LIGHT_REROLL_SLOT_2",
+    4: "LIGHT_REROLL_SLOT_3",
+    5: "STOP",
 }
 HIDDEN = [256, 128, 64]
+
+STAGE_FILES = {
+    "baseline": ["baseline.parquet"],
+    "fixed_1":  ["fixed_1.parquet"],
+    "fixed_2":  ["fixed_2.parquet"],
+    "mixed":    ["baseline.parquet", "fixed_1.parquet", "fixed_2.parquet"],
+}
+STAGE_ORDER = ["baseline", "fixed_1", "fixed_2", "mixed"]
 
 
 def seed_all(seed: int) -> None:
@@ -51,156 +71,90 @@ def seed_all(seed: int) -> None:
     torch.manual_seed(seed)
 
 
-def valid_chunk(chunk: pd.DataFrame) -> pd.DataFrame:
-    for col in REQUIRED:
-        chunk[col] = pd.to_numeric(chunk[col], errors="coerce")
-    chunk = chunk.dropna(subset=REQUIRED)
+# ── 데이터 로드 ──────────────────────────────────────────────────────────────
+
+def load_parquet(parquet_dir: Path, stage: str) -> pd.DataFrame:
+    files = STAGE_FILES.get(stage)
+    if files is None:
+        raise ValueError(f"알 수 없는 stage: {stage}. 선택: {list(STAGE_FILES)}")
+
+    frames = []
+    for fname in files:
+        path = parquet_dir / fname
+        if not path.exists():
+            raise FileNotFoundError(f"Parquet 없음: {path}. preprocess.py를 먼저 실행하세요.")
+        df = pd.read_parquet(path, columns=REQUIRED, engine="pyarrow")
+        frames.append(df)
+        print(f"  로드: {path.name} ({len(df):,}행)", flush=True)
+
+    df = pd.concat(frames, ignore_index=True)
+    # 유효성 재확인 (전처리에서 이미 했지만 혼합 단계에서 한 번 더)
     mask = (
-        (chunk["state_samples"] > 0)
-        & (chunk["terminal_reason"] == 0)
-        & chunk["best_action"].between(0, 5)
-        & chunk["resource_tier"].between(0, 4)
-        & chunk["goal_id"].between(0, 9)
+        (df["state_samples"] > 0)
+        & (df["terminal_reason"] == 0)
+        & df["best_action"].between(0, 5)
+        & df["resource_tier"].between(0, 4)
+        & df["goal_id"].between(0, 9)
     )
-    chunk = chunk.loc[mask].copy()
-    if chunk.empty:
-        return chunk
-    finite = np.isfinite(chunk[CONTINUOUS].to_numpy(dtype=np.float64)).all(axis=1)
-    return chunk.loc[finite].copy()
+    df = df.loc[mask].reset_index(drop=True)
+    print(f"  합계: {len(df):,}행", flush=True)
+    return df
 
 
-def discover_files(directory: Path, include_fixed_slot_data: bool = False) -> list[str]:
-    baseline = sorted(glob.glob(str(directory / "biscuit_tier_*_goal_*_merged.csv")))
-    if len(baseline) != 50:
-        raise RuntimeError(
-            f"Expected 50 baseline CSVs (5 tiers x 10 goals), found {len(baseline)}"
-        )
+# ── 분할 ────────────────────────────────────────────────────────────────────
 
-    fixed = []
-    if include_fixed_slot_data:
-        fixed_1 = sorted(glob.glob(str(directory / "fixed_1_tier_*_goal_*.csv")))
-        fixed_2 = sorted(glob.glob(str(directory / "fixed_2_tier_*_goal_*.csv")))
-        if len(fixed_1) != 50 or len(fixed_2) != 50:
-            raise RuntimeError(
-                "Expected 50 fixed_1 and 50 fixed_2 CSVs "
-                f"(5 tiers x 10 goals each), found {len(fixed_1)} and {len(fixed_2)}"
-            )
-        fixed = fixed_1 + fixed_2
+def make_split(df: pd.DataFrame, seed: int):
+    tier  = df["resource_tier"].to_numpy(dtype=np.uint8)
+    goal  = df["goal_id"].to_numpy(dtype=np.uint8)
+    bid   = df["biscuit_id"].to_numpy(dtype=np.int64)
+    # (tier, goal, biscuit_id) 조합을 그룹 키로 사용
+    keys  = tier.astype(str) + "_" + goal.astype(str) + "_" + bid.astype(str)
+    _, group_codes = np.unique(keys, return_inverse=True)
 
-    files = baseline + fixed
-    for filename in files:
-        header = pd.read_csv(filename, nrows=0).columns.tolist()
-        missing = set(REQUIRED) - set(header)
-        if missing:
-            raise ValueError(f"{filename}: missing required training columns {sorted(missing)}")
+    ids   = np.arange(len(group_codes))
+    spl1  = GroupShuffleSplit(1, test_size=0.15, random_state=seed)
+    trainval, test = next(spl1.split(ids, groups=group_codes))
+    spl2  = GroupShuffleSplit(1, test_size=0.1764705882, random_state=seed + 1)
+    tr_r, va_r = next(spl2.split(trainval, groups=group_codes[trainval]))
+    train, val  = trainval[tr_r], trainval[va_r]
 
-    print(
-        f"Validated {len(baseline)} baseline CSVs and {len(fixed)} fixed-slot CSVs; "
-        f"training columns={len(REQUIRED)} (extra metadata columns are ignored).",
-        flush=True,
-    )
-    return files
-
-
-def count_valid_rows(files: list[str], chunksize: int) -> tuple[int, int]:
-    raw_rows = valid_rows = 0
-    for file_no, filename in enumerate(files, 1):
-        for chunk in pd.read_csv(filename, usecols=REQUIRED, chunksize=chunksize):
-            raw_rows += len(chunk)
-            valid_rows += len(valid_chunk(chunk))
-        print(
-            f"[scan 1/2] {file_no}/{len(files)} files; "
-            f"raw={raw_rows:,}; valid={valid_rows:,}",
-            flush=True,
-        )
-    if valid_rows == 0:
-        raise RuntimeError("No valid decision rows found.")
-    return raw_rows, valid_rows
-
-
-def fill_memmaps(
-    files: list[str], chunksize: int, count: int, workdir: Path
-) -> tuple[np.memmap, np.memmap, np.memmap, np.memmap, int]:
-    cont = np.memmap(workdir / "continuous.dat", mode="w+", dtype=np.float32, shape=(count, 5))
-    cats = np.memmap(workdir / "categories.dat", mode="w+", dtype=np.uint8, shape=(count, 2))
-    actions = np.memmap(workdir / "actions.dat", mode="w+", dtype=np.uint8, shape=(count,))
-    groups = np.memmap(
-        workdir / "groups.dat", mode="w+", dtype=np.dtype([
-            ("tier", "u1"), ("goal", "u1"), ("biscuit", "i8")
-        ]), shape=(count,),
-    )
-    offset = 0
-    for file_no, filename in enumerate(files, 1):
-        for chunk in pd.read_csv(filename, usecols=REQUIRED, chunksize=chunksize):
-            clean = valid_chunk(chunk)
-            n = len(clean)
-            if not n:
-                continue
-            end = offset + n
-            cont[offset:end] = clean[CONTINUOUS].to_numpy(dtype=np.float32)
-            cats[offset:end, 0] = clean["resource_tier"].to_numpy(dtype=np.uint8)
-            cats[offset:end, 1] = clean["goal_id"].to_numpy(dtype=np.uint8)
-            actions[offset:end] = clean["best_action"].to_numpy(dtype=np.uint8)
-            groups[offset:end]["tier"] = clean["resource_tier"].to_numpy(dtype=np.uint8)
-            groups[offset:end]["goal"] = clean["goal_id"].to_numpy(dtype=np.uint8)
-            groups[offset:end]["biscuit"] = clean["biscuit_id"].to_numpy(dtype=np.int64)
-            offset = end
-        print(f"[scan 2/2] {file_no}/{len(files)} files; stored={offset:,}/{count:,}", flush=True)
-    if offset != count:
-        raise RuntimeError(f"Dataset changed between scans: counted {count}, stored {offset}")
-    cont.flush()
-    cats.flush()
-    actions.flush()
-    groups.flush()
-    return cont, cats, actions, groups, offset
-
-
-def make_split(groups: np.ndarray, actions: np.ndarray, seed: int):
-    # A group is a biscuit episode within one resource tier and one target goal.
-    _, group_codes = np.unique(groups, return_inverse=True)
-    ids = np.arange(len(group_codes), dtype=np.int64)
-    first = GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=seed)
-    trainval, test = next(first.split(ids, groups=group_codes))
-    second = GroupShuffleSplit(n_splits=1, test_size=0.1764705882, random_state=seed + 1)
-    tr_rel, va_rel = next(second.split(trainval, groups=group_codes[trainval]))
-    train, val = trainval[tr_rel], trainval[va_rel]
-    train_groups = np.unique(group_codes[train])
-    val_groups = np.unique(group_codes[val])
-    test_groups = np.unique(group_codes[test])
-    if np.intersect1d(train_groups, val_groups).size or np.intersect1d(train_groups, test_groups).size or np.intersect1d(val_groups, test_groups).size:
+    tg = np.unique(group_codes[train])
+    vg = np.unique(group_codes[val])
+    eg = np.unique(group_codes[test])
+    if np.intersect1d(tg, vg).size or np.intersect1d(tg, eg).size or np.intersect1d(vg, eg).size:
         raise RuntimeError("Episode leakage across splits")
-    all_classes = set(np.unique(actions).tolist())
-    if all_classes != set(np.unique(actions[train]).tolist()):
-        raise RuntimeError("A class is absent from training split; change seed or increase data")
-    del group_codes, ids
+
+    actions = df["best_action"].to_numpy(dtype=np.uint8)
+    if set(np.unique(actions).tolist()) != set(np.unique(actions[train]).tolist()):
+        raise RuntimeError("A class is absent from training split")
     return train, val, test
 
 
-class IndexedBatchDataset(Dataset):
+# ── Dataset / Collator ───────────────────────────────────────────────────────
+
+class IndexDataset(Dataset):
     def __init__(self, indices: np.ndarray):
         self.indices = indices
-
-    def __len__(self):
-        return len(self.indices)
-
-    def __getitem__(self, index):
-        return int(self.indices[index])
+    def __len__(self):  return len(self.indices)
+    def __getitem__(self, i): return int(self.indices[i])
 
 
-def make_collator(cont, cats, actions, mean, scale):
-    mean = np.asarray(mean, dtype=np.float32)
+def make_collator(cont_arr, tier_arr, goal_arr, action_arr, mean, scale, encode):
+    mean  = np.asarray(mean,  dtype=np.float32)
     scale = np.asarray(scale, dtype=np.float32)
-
     def collate(batch):
-        idx = np.asarray(batch, dtype=np.int64)
-        x_cont = (np.asarray(cont[idx], dtype=np.float32) - mean) / scale
-        x_tier = np.eye(5, dtype=np.float32)[np.asarray(cats[idx, 0], dtype=np.int64)]
-        x_goal = np.eye(10, dtype=np.float32)[np.asarray(cats[idx, 1], dtype=np.int64)]
-        x = np.concatenate((x_cont, x_tier, x_goal), axis=1)
-        y = np.asarray(actions[idx], dtype=np.int64)
+        idx   = np.asarray(batch, dtype=np.int64)
+        x_c   = (np.asarray(cont_arr[idx],   dtype=np.float32) - mean) / scale
+        x_t   = np.eye(5,  dtype=np.float32)[np.asarray(tier_arr[idx],   dtype=np.int64)]
+        x_g   = np.eye(10, dtype=np.float32)[np.asarray(goal_arr[idx],   dtype=np.int64)]
+        x     = np.concatenate((x_c, x_t, x_g), axis=1)
+        y_raw = np.asarray(action_arr[idx], dtype=np.int64)
+        y     = encode[y_raw]
         return torch.from_numpy(x), torch.from_numpy(y)
     return collate
 
+
+# ── 모델 ────────────────────────────────────────────────────────────────────
 
 class PolicyMLP(nn.Module):
     def __init__(self, nin: int, nout: int):
@@ -212,228 +166,234 @@ class PolicyMLP(nn.Module):
             prev = width
         layers.append(nn.Linear(prev, nout))
         self.net = nn.Sequential(*layers)
-
-    def forward(self, x):
-        return self.net(x)
+    def forward(self, x): return self.net(x)
 
 
 @torch.no_grad()
-def predict(model, data, device):
+def predict(model, loader, device):
     model.eval()
     ys, ps = [], []
-    for x, y in data:
+    for x, y in loader:
         ps.append(model(x.to(device)).argmax(1).cpu().numpy())
         ys.append(y.numpy())
     return np.concatenate(ys), np.concatenate(ps)
 
 
+# ── 학습 루프 ────────────────────────────────────────────────────────────────
+
+def train_stage(
+    df: pd.DataFrame,
+    stage: str,
+    output_dir: Path,
+    resume_path: str | None,
+    epochs: int,
+    batch_size: int,
+    lr: float,
+    patience: int,
+    seed: int,
+    num_threads: int,
+) -> Path:
+    seed_all(seed)
+    torch.set_num_threads(num_threads)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+
+    # numpy 배열로 변환
+    cont_arr   = df[CONTINUOUS].to_numpy(dtype=np.float32)
+    tier_arr   = df["resource_tier"].to_numpy(dtype=np.uint8)
+    goal_arr   = df["goal_id"].to_numpy(dtype=np.uint8)
+    action_arr = df["best_action"].to_numpy(dtype=np.uint8)
+
+    train_idx, val_idx, test_idx = make_split(df, seed)
+    print(f"Split — train:{len(train_idx):,} val:{len(val_idx):,} test:{len(test_idx):,}", flush=True)
+
+    # 스케일러: train 셋에서만 fit
+    scaler = StandardScaler()
+    for start in range(0, len(train_idx), 100_000):
+        scaler.partial_fit(cont_arr[train_idx[start:start + 100_000]])
+    scale = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
+
+    classes = sorted(np.unique(action_arr).astype(int).tolist())
+    encode  = np.full(6, -1, dtype=np.int64)
+    for i, a in enumerate(classes):
+        encode[a] = i
+
+    collate = make_collator(cont_arr, tier_arr, goal_arr, action_arr,
+                            scaler.mean_, scale, encode)
+
+    def make_loader(idx, shuffle):
+        return DataLoader(IndexDataset(idx), batch_size=batch_size,
+                          shuffle=shuffle, num_workers=0, collate_fn=collate)
+
+    train_loader = make_loader(train_idx, True)
+    val_loader   = make_loader(val_idx,   False)
+    test_loader  = make_loader(test_idx,  False)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device: {device}", flush=True)
+
+    model     = PolicyMLP(20, len(classes)).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
+    loss_fn   = nn.CrossEntropyLoss()
+
+    start_epoch = 1
+    best_f1     = -1.0
+    best_state  = None
+    best_epoch  = 0
+    stale       = 0
+    history     = []
+
+    # 이전 체크포인트 이어받기
+    if resume_path and Path(resume_path).exists():
+        ckpt = torch.load(resume_path, map_location=device)
+        model.load_state_dict(ckpt["model_state"])
+        if "optimizer_state" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state"])
+        if "scheduler_state" in ckpt:
+            scheduler.load_state_dict(ckpt["scheduler_state"])
+        best_f1    = ckpt.get("best_val_macro_f1", -1.0)
+        best_epoch = ckpt.get("best_epoch", 0)
+        history    = ckpt.get("history", [])
+        # 이전 단계 체크포인트이면 epoch은 1부터 다시
+        print(f"체크포인트 로드: {resume_path} (이전 best_f1={best_f1:.4f})", flush=True)
+
+    ckpt_path = output_dir / f"checkpoint_stage_{stage}.pt"
+
+    for epoch in range(start_epoch, start_epoch + epochs):
+        t0 = time.time()
+        model.train()
+        total_loss = seen = 0
+        for x, y in train_loader:
+            x, y = x.to(device), y.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            loss = loss_fn(model(x), y)
+            loss.backward()
+            optimizer.step()
+            total_loss += loss.item() * len(y)
+            seen += len(y)
+
+        y_true, y_pred = predict(model, val_loader, device)
+        val_f1  = f1_score(y_true, y_pred, average="macro",
+                           labels=np.arange(len(classes)), zero_division=0)
+        val_acc = accuracy_score(y_true, y_pred)
+        scheduler.step()
+
+        ep_hist = {
+            "stage": stage, "epoch": epoch,
+            "train_loss": total_loss / max(seen, 1),
+            "val_accuracy": float(val_acc), "val_macro_f1": float(val_f1),
+            "epoch_seconds": time.time() - t0,
+        }
+        history.append(ep_hist)
+
+        if val_f1 > best_f1:
+            best_f1    = float(val_f1)
+            best_epoch = epoch
+            stale      = 0
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        else:
+            stale += 1
+
+        # epoch마다 체크포인트 저장
+        torch.save({
+            "stage": stage, "epoch": epoch,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "scheduler_state": scheduler.state_dict(),
+            "best_val_macro_f1": best_f1,
+            "best_epoch": best_epoch,
+            "history": history,
+            "classes": classes,
+            "scaler_mean": scaler.mean_.tolist(),
+            "scaler_scale": scale.tolist(),
+            "seed": seed,
+        }, ckpt_path)
+        pd.DataFrame(history).to_csv(output_dir / f"history_{stage}.csv", index=False)
+
+        print(f"[{stage}] epoch {epoch} "
+              f"loss={ep_hist['train_loss']:.5f} "
+              f"val_acc={val_acc:.4f} val_f1={val_f1:.4f} "
+              f"best={best_f1:.4f} sec={ep_hist['epoch_seconds']:.1f}", flush=True)
+
+        if stale >= patience:
+            print(f"Early stopping: {patience} epochs without improvement.", flush=True)
+            break
+
+    if best_state is None:
+        raise RuntimeError("No checkpoint selected")
+
+    model.load_state_dict(best_state)
+    y_true, y_pred = predict(model, test_loader, device)
+    names  = [ACTIONS[a] for a in classes]
+    report = classification_report(y_true, y_pred, labels=np.arange(len(classes)),
+                                   target_names=names, output_dict=True, zero_division=0)
+    matrix = confusion_matrix(y_true, y_pred, labels=np.arange(len(classes)))
+    metrics = {
+        "stage": stage,
+        "test_accuracy":          float(accuracy_score(y_true, y_pred)),
+        "test_balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
+        "test_macro_f1":          float(f1_score(y_true, y_pred, average="macro",
+                                                   labels=np.arange(len(classes)), zero_division=0)),
+        "best_validation_macro_f1": best_f1,
+        "best_epoch": best_epoch,
+        "classification_report": report,
+        "confusion_matrix": matrix.tolist(),
+        "elapsed_seconds": time.time() - started,
+    }
+    (output_dir / f"metrics_{stage}.json").write_text(
+        json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    # 최종 모델 저장
+    final_path = output_dir / f"mcts_policy_mlp_{stage}.pt"
+    torch.save({
+        "stage": stage,
+        "model_state": best_state,
+        "input_dim": 20, "hidden": HIDDEN, "dropout": 0.2,
+        "classes": classes, "action_names": ACTIONS,
+        "continuous_features": CONTINUOUS,
+        "scaler_mean": scaler.mean_.tolist(), "scaler_scale": scale.tolist(),
+        "categorical_encoding": {"resource_tier": list(range(5)), "goal_id": list(range(10))},
+        "metrics": metrics, "seed": seed,
+    }, final_path)
+
+    print(f"[{stage}] TEST acc={metrics['test_accuracy']:.4f} "
+          f"balanced={metrics['test_balanced_accuracy']:.4f} "
+          f"f1={metrics['test_macro_f1']:.4f} "
+          f"elapsed={metrics['elapsed_seconds']/60:.1f}min", flush=True)
+    return ckpt_path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv-dir", type=Path, default=Path("merged"))
-    parser.add_argument("--output-dir", type=Path, default=Path("training_output"))
-    parser.add_argument("--epochs", type=int, default=50)
-    parser.add_argument("--batch-size", type=int, default=512)
-    parser.add_argument("--learning-rate", type=float, default=1e-3)
-    parser.add_argument("--chunksize", type=int, default=50000)
-    parser.add_argument("--seed", type=int, default=SEED)
-    parser.add_argument("--num-threads", type=int, default=2)
-    parser.add_argument("--patience", type=int, default=8)
-    parser.add_argument(
-        "--include-fixed-slot-data", action="store_true",
-        help="Add fixed_1/fixed_2 CSVs as extra training observations.",
-    )
+    parser.add_argument("--parquet-dir",  type=Path, default=Path("parquet"))
+    parser.add_argument("--output-dir",   type=Path, default=Path("training_output"))
+    parser.add_argument("--stage",        choices=STAGE_ORDER, required=True)
+    parser.add_argument("--resume",       default=None, help="이전 단계 체크포인트 경로")
+    parser.add_argument("--epochs",       type=int, default=50)
+    parser.add_argument("--batch-size",   type=int, default=512)
+    parser.add_argument("--learning-rate",type=float, default=1e-3)
+    parser.add_argument("--patience",     type=int, default=8)
+    parser.add_argument("--seed",         type=int, default=SEED)
+    parser.add_argument("--num-threads",  type=int, default=2)
     args = parser.parse_args()
-    if args.epochs < 1 or args.batch_size < 2 or args.chunksize < 1 or args.num_threads < 1 or args.patience < 1:
-        parser.error("epochs/chunksize/num-threads > 0 and batch-size >= 2 required")
 
-    seed_all(args.seed)
-    torch.set_num_threads(args.num_threads)
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    started = time.time()
-    files = discover_files(args.csv_dir, args.include_fixed_slot_data)
-    raw_rows, valid_rows = count_valid_rows(files, args.chunksize)
-    print(
-        f"Dataset scan complete: raw={raw_rows:,}; valid={valid_rows:,}; "
-        f"filtered={raw_rows-valid_rows:,}",
-        flush=True,
+    print(f"=== 단계: {args.stage} ===", flush=True)
+    df = load_parquet(args.parquet_dir, args.stage)
+
+    train_stage(
+        df=df,
+        stage=args.stage,
+        output_dir=args.output_dir,
+        resume_path=args.resume,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        lr=args.learning_rate,
+        patience=args.patience,
+        seed=args.seed,
+        num_threads=args.num_threads,
     )
-
-    with tempfile.TemporaryDirectory(prefix="mcts_policy_") as temp:
-        workdir = Path(temp)
-        cont, cats, actions, groups, n = fill_memmaps(
-            files, args.chunksize, valid_rows, workdir
-        )
-        train_idx, val_idx, test_idx = make_split(groups, actions, args.seed)
-        print(
-            f"Split rows: train={len(train_idx):,} val={len(val_idx):,} "
-            f"test={len(test_idx):,}",
-            flush=True,
-        )
-        for name, idx in (("train", train_idx), ("validation", val_idx), ("test", test_idx)):
-            counts = np.bincount(np.asarray(actions[idx], dtype=np.int64), minlength=6)
-            print(f"{name} action counts: {dict(enumerate(counts.tolist()))}", flush=True)
-
-        scaler = StandardScaler()
-        for start in range(0, len(train_idx), 100000):
-            batch_idx = train_idx[start:start + 100000]
-            scaler.partial_fit(np.asarray(cont[batch_idx], dtype=np.float32))
-        scale = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
-
-        collate = make_collator(cont, cats, actions, scaler.mean_, scale)
-        train_loader = DataLoader(
-            IndexedBatchDataset(train_idx), batch_size=args.batch_size,
-            shuffle=True, num_workers=0, collate_fn=collate,
-        )
-        val_loader = DataLoader(
-            IndexedBatchDataset(val_idx), batch_size=args.batch_size,
-            shuffle=False, num_workers=0, collate_fn=collate,
-        )
-        test_loader = DataLoader(
-            IndexedBatchDataset(test_idx), batch_size=args.batch_size,
-            shuffle=False, num_workers=0, collate_fn=collate,
-        )
-
-        classes = sorted(np.unique(actions).astype(int).tolist())
-        encode = np.full(6, -1, dtype=np.int64)
-        for i, action in enumerate(classes):
-            encode[action] = i
-        # Map original action labels to contiguous class indices inside each batch.
-        def encoded_collate(batch):
-            x, y = collate(batch)
-            return x, torch.from_numpy(encode[y.numpy()])
-        train_loader.collate_fn = encoded_collate
-        val_loader.collate_fn = encoded_collate
-        test_loader.collate_fn = encoded_collate
-
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        print(f"Device: {device}; torch_threads={torch.get_num_threads()}", flush=True)
-        model = PolicyMLP(20, len(classes)).to(device)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=1e-4)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
-        loss_fn = nn.CrossEntropyLoss()
-        best_f1 = -1.0
-        best_state = None
-        best_epoch = 0
-        stale_epochs = 0
-        history = []
-
-        for epoch in range(1, args.epochs + 1):
-            epoch_start = time.time()
-            model.train()
-            total_loss = 0.0
-            seen = 0
-            for x, y in train_loader:
-                x, y = x.to(device), y.to(device)
-                optimizer.zero_grad(set_to_none=True)
-                loss = loss_fn(model(x), y)
-                loss.backward()
-                optimizer.step()
-                total_loss += loss.item() * len(y)
-                seen += len(y)
-            y_true, y_pred = predict(model, val_loader, device)
-            val_f1 = f1_score(
-                y_true, y_pred, average="macro",
-                labels=np.arange(len(classes)), zero_division=0,
-            )
-            val_acc = accuracy_score(y_true, y_pred)
-            train_loss = total_loss / max(seen, 1)
-            scheduler.step()
-            history.append({
-                "epoch": epoch, "train_loss": train_loss,
-                "val_accuracy": float(val_acc), "val_macro_f1": float(val_f1),
-                "epoch_seconds": time.time() - epoch_start,
-            })
-            if val_f1 > best_f1:
-                best_f1 = float(val_f1)
-                best_epoch = epoch
-                stale_epochs = 0
-                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            else:
-                stale_epochs += 1
-
-            # Persist progress after every epoch, so a cancelled run still leaves diagnostics.
-            pd.DataFrame(history).to_csv(args.output_dir / "training_history.csv", index=False)
-            torch.save({
-                "epoch": epoch, "model_state": model.state_dict(),
-                "best_val_macro_f1": best_f1, "history": history,
-                "seed": args.seed, "classes": classes,
-            }, args.output_dir / "latest_checkpoint.pt")
-            print(
-                f"Epoch {epoch}/{args.epochs} loss={train_loss:.5f} "
-                f"val_acc={val_acc:.4f} val_macro_f1={val_f1:.4f} "
-                f"best={best_f1:.4f} seconds={time.time()-epoch_start:.1f}",
-                flush=True,
-            )
-            if stale_epochs >= args.patience:
-                print(f"Early stopping: validation macro-F1 did not improve for {args.patience} epochs.", flush=True)
-                break
-
-        if best_state is None:
-            raise RuntimeError("No validation checkpoint selected")
-        model.load_state_dict(best_state)
-        y_true, y_pred = predict(model, test_loader, device)
-        names = [ACTIONS[action] for action in classes]
-        report = classification_report(
-            y_true, y_pred, labels=np.arange(len(classes)),
-            target_names=names, output_dict=True, zero_division=0,
-        )
-        matrix = confusion_matrix(y_true, y_pred, labels=np.arange(len(classes)))
-        metrics = {
-            "test_accuracy": float(accuracy_score(y_true, y_pred)),
-            "test_balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
-            "test_macro_f1": float(f1_score(
-                y_true, y_pred, average="macro",
-                labels=np.arange(len(classes)), zero_division=0,
-            )),
-            "best_validation_macro_f1": best_f1,
-            "best_epoch": best_epoch,
-            "classification_report": report,
-            "confusion_matrix": matrix.tolist(),
-            "split_rows": {
-                "train": int(len(train_idx)), "validation": int(len(val_idx)),
-                "test": int(len(test_idx)),
-            },
-            "action_counts": {
-                str(action): int(np.count_nonzero(actions == action)) for action in classes
-            },
-            "actions": {str(action): ACTIONS[action] for action in classes},
-            "raw_rows": int(raw_rows), "valid_rows": int(valid_rows),
-            "seed": args.seed,
-        }
-        torch.save({
-            "model_state": best_state, "input_dim": 20,
-            "hidden": HIDDEN, "dropout": 0.2, "classes": classes,
-            "action_names": ACTIONS, "continuous_features": CONTINUOUS,
-            "scaler_mean": scaler.mean_.tolist(), "scaler_scale": scale.tolist(),
-            "categorical_encoding": {
-                "resource_tier": list(range(5)), "goal_id": list(range(10)),
-            },
-            "metrics": metrics, "seed": args.seed,
-        }, args.output_dir / "mcts_policy_mlp.pt")
-        pd.DataFrame(matrix, index=names, columns=names).to_csv(
-            args.output_dir / "confusion_matrix.csv"
-        )
-        (args.output_dir / "metrics.json").write_text(
-            json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print(
-            f"TEST accuracy={metrics['test_accuracy']:.4f} "
-            f"balanced_accuracy={metrics['test_balanced_accuracy']:.4f} "
-            f"macro_f1={metrics['test_macro_f1']:.4f}",
-            flush=True,
-        )
-
-    elapsed = time.time() - started
-    (args.output_dir / "run_summary.json").write_text(
-        json.dumps({
-            "status": "completed", "elapsed_seconds": elapsed,
-            "raw_rows": raw_rows, "valid_rows": valid_rows,
-            "epochs": args.epochs, "batch_size": args.batch_size,
-            "seed": args.seed,
-        }, indent=2),
-        encoding="utf-8",
-    )
-    print(f"Training completed in {elapsed/60:.1f} minutes. Outputs: {args.output_dir}", flush=True)
 
 
 if __name__ == "__main__":

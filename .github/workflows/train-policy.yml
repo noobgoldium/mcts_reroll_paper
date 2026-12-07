@@ -1,136 +1,303 @@
-name: Train MCTS Policy Network
+name: Train Policy (Staged)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/train-policy.yml"
   workflow_dispatch:
     inputs:
       epochs:
-        description: "Training epochs"
+        description: "단계별 최대 epoch 수"
         required: true
         default: "50"
         type: string
       batch_size:
-        description: "Mini-batch size"
+        description: "배치 크기"
         required: true
         default: "512"
         type: string
+      patience:
+        description: "Early stopping patience"
+        required: true
+        default: "8"
+        type: string
       seed:
-        description: "Reproducibility seed"
+        description: "재현 seed"
         required: true
         default: "42"
         type: string
-      include_fixed_slot_data:
-        description: "Include fixed_1/fixed_2 data to augment light-dough decisions"
-        required: true
-        default: true
-        type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  train-policy:
+  # ── 단계 1: baseline ──────────────────────────────────────────────────────
+  train-baseline:
+    name: "1/4 baseline"
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    env:
-      PYTHONUNBUFFERED: "1"
-      OMP_NUM_THREADS: "2"
-      MKL_NUM_THREADS: "2"
-      OPENBLAS_NUM_THREADS: "2"
+    timeout-minutes: 350
+
     steps:
-      - name: Checkout repository with Git LFS data
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          lfs: true
           fetch-depth: 1
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy pandas scikit-learn
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy pandas pyarrow scikit-learn
 
-      - name: Verify merged dataset and runner resources
-        env:
-          INCLUDE_FIXED_SLOT_DATA: ${{ github.event_name != 'workflow_dispatch' || inputs.include_fixed_slot_data }}
+      - name: Download Parquet dataset
+        uses: actions/download-artifact@v4
+        with:
+          name: mcts-parquet-dataset
+          path: parquet
+
+      - name: Verify parquet files
         run: |
           python - <<'PY'
           from pathlib import Path
-          import csv
-          import os
-          import shutil
-
-          root = Path("merged")
-          baseline = sorted(root.glob("biscuit_tier_*_goal_*_merged.csv"))
-          if len(baseline) != 50:
-              raise SystemExit(f"Expected 50 baseline CSVs, found {len(baseline)}")
-
-          include_fixed = os.environ["INCLUDE_FIXED_SLOT_DATA"].lower() == "true"
-          fixed_1 = sorted(root.glob("fixed_1_tier_*_goal_*.csv")) if include_fixed else []
-          fixed_2 = sorted(root.glob("fixed_2_tier_*_goal_*.csv")) if include_fixed else []
-          if include_fixed and (len(fixed_1) != 50 or len(fixed_2) != 50):
-              raise SystemExit(
-                  "Expected 50 fixed_1 and 50 fixed_2 CSVs; "
-                  f"found {len(fixed_1)} and {len(fixed_2)}"
-              )
-
-          required = {
-              "state_progress_mean", "state_matched_mean", "state_bg_mean",
-              "state_bl_mean", "state_score_mean", "resource_tier", "goal_id",
-              "best_action", "biscuit_id", "state_samples", "terminal_reason",
-          }
-          files = baseline + fixed_1 + fixed_2
-          total_bytes = 0
-          for path in files:
-              if path.stat().st_size < 1000:
-                  with path.open("rb") as handle:
-                      if handle.readline().startswith(b"version https://git-lfs.github.com/spec/v1"):
-                          raise SystemExit(f"Git LFS pointer was not downloaded: {path}")
-              with path.open(newline="", encoding="utf-8-sig") as handle:
-                  header = next(csv.reader(handle))
-              missing = required - set(header)
-              if missing:
-                  raise SystemExit(f"Missing training columns in {path}: {sorted(missing)}")
-              total_bytes += path.stat().st_size
-
-          usage = shutil.disk_usage(".")
-          print(
-              f"Verified baseline={len(baseline)}, fixed_1={len(fixed_1)}, "
-              f"fixed_2={len(fixed_2)} CSVs; required training columns={len(required)}."
-          )
-          print("Additional metadata columns are allowed and ignored by the model.")
-          print(f"Dataset bytes: {total_bytes:,}")
-          print(f"Disk free bytes: {usage.free:,}")
+          import sys
+          needed = ["baseline.parquet"]
+          missing = [f for f in needed if not (Path("parquet") / f).exists()]
+          if missing:
+              sys.exit(f"Parquet 없음: {missing}  →  preprocess 워크플로우를 먼저 실행하세요.")
+          print("OK:", [str(Path("parquet")/f) for f in needed])
           PY
-          free -h
-          df -h .
 
-      - name: Train policy imitation model
+      - name: Train baseline
         run: |
+          mkdir -p training_output
           python q1_classifier.py \
-            --csv-dir merged \
-            --output-dir training_output \
-            --epochs "${{ inputs.epochs || '50' }}" \
-            --batch-size "${{ inputs.batch_size || '512' }}" \
-            --chunksize 50000 \
-            --num-threads 2 \
-            --patience 8 \
-            --seed "${{ inputs.seed || '42' }}" \
-            ${{ (github.event_name != 'workflow_dispatch' || inputs.include_fixed_slot_data) && '--include-fixed-slot-data' || '' }}
+            --parquet-dir parquet \
+            --stage baseline \
+            --epochs "${{ inputs.epochs }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --patience "${{ inputs.patience }}" \
+            --seed "${{ inputs.seed }}"
 
-      - name: Upload model and evaluation artifacts
-        if: always()
+      - name: Upload baseline checkpoint
         uses: actions/upload-artifact@v4
         with:
-          name: mcts-policy-training-${{ github.run_number }}
-          path: training_output/
+          name: ckpt-baseline-${{ github.run_number }}
+          path: |
+            training_output/checkpoint_stage_baseline.pt
+            training_output/mcts_policy_mlp_baseline.pt
+            training_output/metrics_baseline.json
+            training_output/history_baseline.csv
+          retention-days: 7
+          if-no-files-found: error
+
+  # ── 단계 2: fixed_1 ───────────────────────────────────────────────────────
+  train-fixed1:
+    name: "2/4 fixed_1"
+    needs: train-baseline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy pandas pyarrow scikit-learn
+
+      - name: Download Parquet dataset
+        uses: actions/download-artifact@v4
+        with:
+          name: mcts-parquet-dataset
+          path: parquet
+
+      - name: Download baseline checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: ckpt-baseline-${{ github.run_number }}
+          path: training_output
+
+      - name: Verify files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+          needed = ["parquet/fixed_1.parquet", "training_output/checkpoint_stage_baseline.pt"]
+          missing = [f for f in needed if not Path(f).exists()]
+          if missing:
+              sys.exit(f"파일 없음: {missing}")
+          print("OK:", needed)
+          PY
+
+      - name: Train fixed_1 (resume from baseline)
+        run: |
+          python q1_classifier.py \
+            --parquet-dir parquet \
+            --stage fixed_1 \
+            --resume training_output/checkpoint_stage_baseline.pt \
+            --epochs "${{ inputs.epochs }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --patience "${{ inputs.patience }}" \
+            --seed "${{ inputs.seed }}"
+
+      - name: Upload fixed_1 checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: ckpt-fixed1-${{ github.run_number }}
+          path: |
+            training_output/checkpoint_stage_fixed_1.pt
+            training_output/mcts_policy_mlp_fixed_1.pt
+            training_output/metrics_fixed_1.json
+            training_output/history_fixed_1.csv
+          retention-days: 7
+          if-no-files-found: error
+
+  # ── 단계 3: fixed_2 ───────────────────────────────────────────────────────
+  train-fixed2:
+    name: "3/4 fixed_2"
+    needs: train-fixed1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy pandas pyarrow scikit-learn
+
+      - name: Download Parquet dataset
+        uses: actions/download-artifact@v4
+        with:
+          name: mcts-parquet-dataset
+          path: parquet
+
+      - name: Download fixed_1 checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: ckpt-fixed1-${{ github.run_number }}
+          path: training_output
+
+      - name: Verify files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+          needed = ["parquet/fixed_2.parquet", "training_output/checkpoint_stage_fixed_1.pt"]
+          missing = [f for f in needed if not Path(f).exists()]
+          if missing:
+              sys.exit(f"파일 없음: {missing}")
+          print("OK:", needed)
+          PY
+
+      - name: Train fixed_2 (resume from fixed_1)
+        run: |
+          python q1_classifier.py \
+            --parquet-dir parquet \
+            --stage fixed_2 \
+            --resume training_output/checkpoint_stage_fixed_1.pt \
+            --epochs "${{ inputs.epochs }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --patience "${{ inputs.patience }}" \
+            --seed "${{ inputs.seed }}"
+
+      - name: Upload fixed_2 checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: ckpt-fixed2-${{ github.run_number }}
+          path: |
+            training_output/checkpoint_stage_fixed_2.pt
+            training_output/mcts_policy_mlp_fixed_2.pt
+            training_output/metrics_fixed_2.json
+            training_output/history_fixed_2.csv
+          retention-days: 7
+          if-no-files-found: error
+
+  # ── 단계 4: mixed (최종) ──────────────────────────────────────────────────
+  train-mixed:
+    name: "4/4 mixed (final)"
+    needs: train-fixed2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy pandas pyarrow scikit-learn
+
+      - name: Download Parquet dataset
+        uses: actions/download-artifact@v4
+        with:
+          name: mcts-parquet-dataset
+          path: parquet
+
+      - name: Download fixed_2 checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: ckpt-fixed2-${{ github.run_number }}
+          path: training_output
+
+      - name: Verify files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+          needed = [
+              "parquet/baseline.parquet", "parquet/fixed_1.parquet", "parquet/fixed_2.parquet",
+              "training_output/checkpoint_stage_fixed_2.pt",
+          ]
+          missing = [f for f in needed if not Path(f).exists()]
+          if missing:
+              sys.exit(f"파일 없음: {missing}")
+          print("OK:", needed)
+          PY
+
+      - name: Train mixed (resume from fixed_2)
+        run: |
+          python q1_classifier.py \
+            --parquet-dir parquet \
+            --stage mixed \
+            --resume training_output/checkpoint_stage_fixed_2.pt \
+            --epochs "${{ inputs.epochs }}" \
+            --batch-size "${{ inputs.batch_size }}" \
+            --patience "${{ inputs.patience }}" \
+            --seed "${{ inputs.seed }}"
+
+      - name: Upload final model
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcts-policy-final-${{ github.run_number }}
+          path: |
+            training_output/mcts_policy_mlp_mixed.pt
+            training_output/metrics_mixed.json
+            training_output/history_mixed.csv
+            training_output/history_baseline.csv
+            training_output/history_fixed_1.csv
+            training_output/history_fixed_2.csv
           retention-days: 90
-          if-no-files-found: warn
+          if-no-files-found: error
