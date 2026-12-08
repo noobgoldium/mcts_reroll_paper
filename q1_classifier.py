@@ -164,38 +164,72 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path):
 # ── 분할 ────────────────────────────────────────────────────────────────────
 
 def make_split(df: pd.DataFrame, seed: int):
-    print("  split 계산 중...", flush=True)
-    tier  = df["resource_tier"].to_numpy(dtype=np.uint8)
-    goal  = df["goal_id"].to_numpy(dtype=np.uint8)
-    bid   = df["biscuit_id"].to_numpy(dtype=np.int64)
+    """Deterministic group split without np.unique(return_inverse=True).
 
-    # 문자열 대신 정수 해시로 그룹 키 계산 (9천만 행에서 훨씬 빠름)
-    # tier(0~4) × 10 + goal(0~9) → 0~49, bid는 그대로
-    tg_key = tier.astype(np.int64) * 10 + goal.astype(np.int64)
-    # (tg_key, bid) → 고유 정수 키: tg_key를 큰 수로 shift 후 합산
-    combined = tg_key * 10_000_000_000 + (bid % 10_000_000_000)
-    print("  그룹 키 생성 완료", flush=True)
-    _, group_codes = np.unique(combined, return_inverse=True)
-    print(f"  고유 그룹 수: {group_codes.max()+1:,}", flush=True)
+    The previous implementation materialized a 184M-element inverse-code array,
+    a full row-id array, and several large group arrays.  Here each biscuit group
+    is assigned by a stable 64-bit hash, in bounded chunks.  All rows sharing
+    (resource_tier, goal_id, biscuit_id) therefore stay in one split.
+    """
+    print("  split 계산 중 (chunked group hash)...", flush=True)
+    tier = df["resource_tier"].to_numpy(dtype=np.uint8, copy=False)
+    goal = df["goal_id"].to_numpy(dtype=np.uint8, copy=False)
+    bid = df["biscuit_id"].to_numpy(dtype=np.int64, copy=False)
+    actions = df["best_action"].to_numpy(dtype=np.uint8, copy=False)
 
-    ids   = np.arange(len(group_codes))
-    spl1  = GroupShuffleSplit(1, test_size=0.15, random_state=seed)
-    trainval, test = next(spl1.split(ids, groups=group_codes))
-    print("  train/val/test 1차 분할 완료", flush=True)
-    spl2  = GroupShuffleSplit(1, test_size=0.1764705882, random_state=seed + 1)
-    tr_r, va_r = next(spl2.split(trainval, groups=group_codes[trainval]))
-    train, val  = trainval[tr_r], trainval[va_r]
-    print("  2차 분할 완료", flush=True)
+    n = len(df)
+    train_parts, val_parts, test_parts = [], [], []
+    chunk_size = 1_000_000
+    # SplitMix64 finalizer; unsigned overflow is intentional and deterministic.
+    seed_key = np.uint64(seed & 0xFFFFFFFFFFFFFFFF)
+    threshold_test = np.uint64(0.15 * (2**64 - 1))
+    threshold_val = np.uint64(0.30 * (2**64 - 1))
 
-    tg = np.unique(group_codes[train])
-    vg = np.unique(group_codes[val])
-    eg = np.unique(group_codes[test])
-    if np.intersect1d(tg, vg).size or np.intersect1d(tg, eg).size or np.intersect1d(vg, eg).size:
-        raise RuntimeError("Episode leakage across splits")
+    for start in range(0, n, chunk_size):
+        end = min(start + chunk_size, n)
+        tg = tier[start:end].astype(np.uint64) * np.uint64(10) + goal[start:end].astype(np.uint64)
+        # Preserve the same composite group identity used by the previous splitter.
+        key = tg * np.uint64(10_000_000_000) + (bid[start:end].astype(np.uint64) % np.uint64(10_000_000_000))
+        z = key + seed_key + np.uint64(0x9E3779B97F4A7C15)
+        z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        h = z ^ (z >> np.uint64(31))
 
-    actions = df["best_action"].to_numpy(dtype=np.uint8)
-    if set(np.unique(actions).tolist()) != set(np.unique(actions[train]).tolist()):
-        raise RuntimeError("A class is absent from training split")
+        local = np.arange(start, end, dtype=np.uint32)
+        is_test = h < threshold_test
+        is_val = (h >= threshold_test) & (h < threshold_val)
+        is_train = ~(is_test | is_val)
+        if is_train.any():
+            train_parts.append(local[is_train])
+        if is_val.any():
+            val_parts.append(local[is_val])
+        if is_test.any():
+            test_parts.append(local[is_test])
+        if start == 0 or end == n or (end // chunk_size) % 20 == 0:
+            print(f"  split 진행: {end:,}/{n:,}", flush=True)
+
+    train = np.concatenate(train_parts) if train_parts else np.empty(0, dtype=np.uint32)
+    val = np.concatenate(val_parts) if val_parts else np.empty(0, dtype=np.uint32)
+    test = np.concatenate(test_parts) if test_parts else np.empty(0, dtype=np.uint32)
+    del train_parts, val_parts, test_parts
+
+    if min(len(train), len(val), len(test)) == 0:
+        raise RuntimeError("A data split is empty")
+    if len(train) + len(val) + len(test) != n:
+        raise RuntimeError("Split does not cover every row exactly once")
+
+    # Hash-based assignment is group-consistent by construction. Verify classes.
+    train_classes = np.unique(actions[train])
+    all_classes = np.unique(actions)
+    if not np.array_equal(all_classes, train_classes):
+        missing = sorted(set(all_classes.tolist()) - set(train_classes.tolist()))
+        raise RuntimeError(f"Action classes absent from training split: {missing}")
+
+    print(
+        f"  group-hash split 완료: train={len(train):,}, "
+        f"val={len(val):,}, test={len(test):,}",
+        flush=True,
+    )
     return train, val, test
 
 
