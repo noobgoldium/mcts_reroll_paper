@@ -53,6 +53,30 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Validate trainer and legacy checkpoint compatibility
+        run: |
+          python -m py_compile q1_classifier.py preprocess.py
+          python - <<'PY'
+          import torch
+          from q1_classifier import ACTIONS, HIDDEN, PolicyMLP, adapt_checkpoint_state
+
+          old_model = PolicyMLP(20, 5)
+          new_model = PolicyMLP(20, len(ACTIONS))
+          old_state = old_model.state_dict()
+          mapped, exact = adapt_checkpoint_state(new_model, old_state, [1, 2, 3, 4, 5])
+          head_weight = f"net.{len(HIDDEN) * 4}.weight"
+          head_bias = f"net.{len(HIDDEN) * 4}.bias"
+
+          assert not exact
+          assert mapped[head_weight].shape[0] == 6
+          assert mapped[head_bias].shape[0] == 6
+          for old_index, action_id in enumerate([1, 2, 3, 4, 5]):
+              assert torch.equal(mapped[head_weight][action_id], old_state[head_weight][old_index])
+              assert torch.equal(mapped[head_bias][action_id], old_state[head_bias][old_index])
+
+          print("Python syntax OK; legacy 5-action checkpoint maps into fixed 6-action head.")
+          PY
+
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
@@ -92,7 +116,7 @@ jobs:
             done
 
             if [ -z "$CHECKPOINT" ]; then
-              echo "::error::resume_run_id=${{ inputs.resume_run_id}} 에서 baseline 체크포인트를 찾지 못했습니다."
+              echo "::error::resume_run_id=${{ inputs.resume_run_id }} 에서 baseline 체크포인트를 찾지 못했습니다."
               find resume_ckpt -maxdepth 4 -type f -print 2>/dev/null || true
               exit 1
             fi
