@@ -164,19 +164,28 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path):
 # ── 분할 ────────────────────────────────────────────────────────────────────
 
 def make_split(df: pd.DataFrame, seed: int):
+    print("  split 계산 중...", flush=True)
     tier  = df["resource_tier"].to_numpy(dtype=np.uint8)
     goal  = df["goal_id"].to_numpy(dtype=np.uint8)
     bid   = df["biscuit_id"].to_numpy(dtype=np.int64)
-    # (tier, goal, biscuit_id) 조합을 그룹 키로 사용
-    keys  = tier.astype(str) + "_" + goal.astype(str) + "_" + bid.astype(str)
-    _, group_codes = np.unique(keys, return_inverse=True)
+
+    # 문자열 대신 정수 해시로 그룹 키 계산 (9천만 행에서 훨씬 빠름)
+    # tier(0~4) × 10 + goal(0~9) → 0~49, bid는 그대로
+    tg_key = tier.astype(np.int64) * 10 + goal.astype(np.int64)
+    # (tg_key, bid) → 고유 정수 키: tg_key를 큰 수로 shift 후 합산
+    combined = tg_key * 10_000_000_000 + (bid % 10_000_000_000)
+    print("  그룹 키 생성 완료", flush=True)
+    _, group_codes = np.unique(combined, return_inverse=True)
+    print(f"  고유 그룹 수: {group_codes.max()+1:,}", flush=True)
 
     ids   = np.arange(len(group_codes))
     spl1  = GroupShuffleSplit(1, test_size=0.15, random_state=seed)
     trainval, test = next(spl1.split(ids, groups=group_codes))
+    print("  train/val/test 1차 분할 완료", flush=True)
     spl2  = GroupShuffleSplit(1, test_size=0.1764705882, random_state=seed + 1)
     tr_r, va_r = next(spl2.split(trainval, groups=group_codes[trainval]))
     train, val  = trainval[tr_r], trainval[va_r]
+    print("  2차 분할 완료", flush=True)
 
     tg = np.unique(group_codes[train])
     vg = np.unique(group_codes[val])
