@@ -12,13 +12,13 @@ Parquet 파일을 읽어 단계별로 학습한다.
   단계 4 (mixed):    baseline + fixed_1 + fixed_2 혼합
 
 각 단계는 이전 단계의 체크포인트를 이어받아 학습하고
-training_output/checkpoint_stage<N>.pt 로 저장한다.
+training_output/checkpoint_stage_{stage}.pt 로 저장한다. 모든 단계에서 6개 action 출력 인덱스를 고정한다.
 
 Usage:
   python q1_classifier.py \\
       --parquet-dir parquet \\
       --stage baseline \\
-      --resume training_output/checkpoint_stage1.pt  # 선택적
+      --resume training_output/checkpoint_stage_baseline.pt  # 선택적
 """
 from __future__ import annotations
 
