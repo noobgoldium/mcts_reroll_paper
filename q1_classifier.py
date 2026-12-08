@@ -7,9 +7,9 @@ train-policy.yml 에서 호출되며 Q1/Q2 데이터를 재활용한다.
 
 Parquet 파일을 읽어 단계별로 학습한다.
   단계 1 (baseline): biscuit_tier_*_goal_*_merged.csv → baseline.parquet
-  단계 2 (fixed_1):  fixed_1_tier_*_goal_*.csv        → fixed_1.parquet
-  단계 3 (fixed_2):  fixed_2_tier_*_goal_*.csv        → fixed_2.parquet
-  단계 4 (mixed):    baseline + fixed_1 + fixed_2 혼합
+  단계 2 (fixed_1):  baseline + fixed_1 누적
+  단계 3 (fixed_2):  baseline + fixed_1 + fixed_2 누적
+  단계 4 (mixed):    baseline + fixed_1 + fixed_2 전체 혼합
 
 각 단계는 이전 단계의 체크포인트를 이어받아 학습하고
 training_output/checkpoint_stage_{stage}.pt 로 저장한다. 모든 단계에서 6개 action 출력 인덱스를 고정한다.
@@ -60,10 +60,11 @@ ACTIONS = {
 }
 HIDDEN = [256, 128, 64]
 
+# 누적 커리큘럼: 각 단계는 이전 데이터 전체에 새 데이터셋을 추가한다.
 STAGE_FILES = {
     "baseline": ["baseline.parquet"],
-    "fixed_1":  ["fixed_1.parquet"],
-    "fixed_2":  ["fixed_2.parquet"],
+    "fixed_1":  ["baseline.parquet", "fixed_1.parquet"],
+    "fixed_2":  ["baseline.parquet", "fixed_1.parquet", "fixed_2.parquet"],
     "mixed":    ["baseline.parquet", "fixed_1.parquet", "fixed_2.parquet"],
 }
 STAGE_ORDER = ["baseline", "fixed_1", "fixed_2", "mixed"]
