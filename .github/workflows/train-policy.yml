@@ -136,8 +136,9 @@ jobs:
       - name: Setup files
         run: |
           mkdir -p parquet training_output
-          cp stage1/baseline.parquet parquet/
-          cp stage1/checkpoint_stage_baseline.pt training_output/
+          echo "=== stage1 artifact 구조 ===" && find stage1 -type f 2>/dev/null || echo "(비어있음)"
+          cp stage1/baseline.parquet parquet/ 2>/dev/null || cp stage1/parquet/baseline.parquet parquet/
+          cp stage1/checkpoint_stage_baseline.pt training_output/ 2>/dev/null || cp stage1/training_output/checkpoint_stage_baseline.pt training_output/
 
       - name: Preprocess → fixed_1.parquet
         run: |
@@ -219,9 +220,10 @@ jobs:
       - name: Setup files
         run: |
           mkdir -p parquet training_output
-          cp stage2/baseline.parquet parquet/
-          cp stage2/fixed_1.parquet parquet/
-          cp stage2/checkpoint_stage_fixed_1.pt training_output/
+          echo "=== stage2 artifact 구조 ===" && find stage2 -type f 2>/dev/null || echo "(비어있음)"
+          cp stage2/baseline.parquet parquet/ 2>/dev/null || cp stage2/parquet/baseline.parquet parquet/
+          cp stage2/fixed_1.parquet parquet/ 2>/dev/null || cp stage2/parquet/fixed_1.parquet parquet/
+          cp stage2/checkpoint_stage_fixed_1.pt training_output/ 2>/dev/null || cp stage2/training_output/checkpoint_stage_fixed_1.pt training_output/
 
       - name: Preprocess → fixed_2.parquet
         run: |
@@ -299,8 +301,9 @@ jobs:
       - name: Setup files
         run: |
           mkdir -p parquet training_output
-          cp stage3/*.parquet parquet/
-          cp stage3/checkpoint_stage_fixed_2.pt training_output/
+          echo "=== stage3 artifact 구조 ===" && find stage3 -type f 2>/dev/null || echo "(비어있음)"
+          cp stage3/*.parquet parquet/ 2>/dev/null || cp stage3/parquet/*.parquet parquet/
+          cp stage3/checkpoint_stage_fixed_2.pt training_output/ 2>/dev/null || cp stage3/training_output/checkpoint_stage_fixed_2.pt training_output/
 
       - name: Download resume checkpoint (mixed)
         if: ${{ inputs.resume_run_id != '' }}
