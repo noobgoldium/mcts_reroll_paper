@@ -12,13 +12,13 @@ Parquet 파일을 읽어 단계별로 학습한다.
   단계 4 (mixed):    baseline + fixed_1 + fixed_2 혼합
 
 각 단계는 이전 단계의 체크포인트를 이어받아 학습하고
-training_output/checkpoint_stage<N>.pt 로 저장한다.
+training_output/checkpoint_stage_{stage}.pt 로 저장한다. 모든 단계에서 6개 action 출력 인덱스를 고정한다.
 
 Usage:
   python q1_classifier.py \\
       --parquet-dir parquet \\
       --stage baseline \\
-      --resume training_output/checkpoint_stage1.pt  # 선택적
+      --resume training_output/checkpoint_stage_baseline.pt  # 선택적
 """
 from __future__ import annotations
 
@@ -248,6 +248,64 @@ def predict(model, loader, device):
     return np.concatenate(ys), np.concatenate(ps)
 
 
+def adapt_checkpoint_state(model: nn.Module, source_state: dict, source_classes: list[int] | None):
+    """Map a legacy variable-width action head into the fixed six-action head.
+
+    Earlier checkpoints used output index 0..N-1 for the sorted actions present
+    in that dataset. The current model always uses output index == best_action.
+    """
+    target_state = {key: value.detach().clone() for key, value in model.state_dict().items()}
+    output_weight = f"net.{len(HIDDEN) * 4}.weight"
+    output_bias = f"net.{len(HIDDEN) * 4}.bias"
+
+    if output_weight not in source_state or output_bias not in source_state:
+        raise RuntimeError("체크포인트에 정책 출력층 파라미터가 없습니다.")
+
+    source_rows = int(source_state[output_weight].shape[0])
+    if source_classes is None:
+        if source_rows != len(ACTIONS):
+            raise RuntimeError(
+                "구형 체크포인트에 classes 메타데이터가 없고 출력층도 6개가 아닙니다. "
+                "행동 인덱스를 안전하게 복원할 수 없습니다."
+            )
+        source_classes = list(range(len(ACTIONS)))
+    else:
+        source_classes = [int(value) for value in source_classes]
+
+    if len(source_classes) != source_rows or len(set(source_classes)) != len(source_classes):
+        raise RuntimeError(f"잘못된 체크포인트 classes 매핑: {source_classes}")
+
+    for key, target_value in target_state.items():
+        if key in (output_weight, output_bias):
+            source_value = source_state[key]
+            if source_value.shape[1:] != target_value.shape[1:]:
+                raise RuntimeError(
+                    f"정책 출력층 입력 차원 불일치: {key} "
+                    f"{tuple(source_value.shape)} != {tuple(target_value.shape)}"
+                )
+            for source_index, action_id in enumerate(source_classes):
+                if action_id < 0 or action_id >= len(ACTIONS):
+                    raise RuntimeError(f"지원하지 않는 action id: {action_id}")
+                target_value[action_id].copy_(
+                    source_value[source_index].to(
+                        device=target_value.device, dtype=target_value.dtype
+                    )
+                )
+        else:
+            if key not in source_state or source_state[key].shape != target_value.shape:
+                old_shape = tuple(source_state[key].shape) if key in source_state else None
+                raise RuntimeError(
+                    f"체크포인트 구조 불일치: {key} "
+                    f"{old_shape} != {tuple(target_value.shape)}"
+                )
+            target_state[key] = source_state[key].to(
+                device=target_value.device, dtype=target_value.dtype
+            )
+
+    exact_action_mapping = source_classes == list(range(len(ACTIONS))) and source_rows == len(ACTIONS)
+    return target_state, exact_action_mapping
+
+
 # ── 학습 루프 ────────────────────────────────────────────────────────────────
 
 def train_stage(
@@ -287,10 +345,10 @@ def train_stage(
         scaler.partial_fit(np.array(cont_arr[train_idx[start:start + 100_000]]))
     scale = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
 
-    classes = sorted(np.unique(action_arr).astype(int).tolist())
-    encode  = np.full(6, -1, dtype=np.int64)
-    for i, a in enumerate(classes):
-        encode[a] = i
+    # 모든 stage에서 출력 인덱스는 best_action과 동일하게 0..5로 고정한다.
+    # Fixed 2에서 action 0이 관측되지 않아도 출력 뉴런은 제거하지 않는다.
+    classes = list(range(len(ACTIONS)))
+    encode  = np.arange(len(ACTIONS), dtype=np.int64)
 
     collate = make_collator(cont_arr, tier_arr, goal_arr, action_arr,
                             scaler.mean_, scale, encode)
@@ -306,7 +364,7 @@ def train_stage(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}", flush=True)
 
-    model     = PolicyMLP(20, len(classes)).to(device)
+    model     = PolicyMLP(20, len(ACTIONS)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
     loss_fn   = nn.CrossEntropyLoss()
@@ -319,36 +377,60 @@ def train_stage(
     history     = []
 
     # 체크포인트 이어받기
-    if resume_path and Path(resume_path).exists():
-        ckpt = torch.load(resume_path, map_location=device)
-        ckpt_stage = ckpt.get("stage", None)
+    if resume_path:
+        resume_file = Path(resume_path)
+        if not resume_file.is_file():
+            raise FileNotFoundError(f"지정한 체크포인트가 없습니다: {resume_file}")
 
-        if ckpt_stage == stage:
-            # ── 같은 단계 이어받기: 모든 상태 복원 ──────────────────────
-            model.load_state_dict(ckpt["model_state"])
+        ckpt = torch.load(resume_file, map_location=device)
+        ckpt_stage = ckpt.get("stage")
+        source_classes = ckpt.get("classes")
+        adapted_state, exact_action_mapping = adapt_checkpoint_state(
+            model, ckpt["model_state"], source_classes
+        )
+        model.load_state_dict(adapted_state, strict=True)
+
+        if ckpt_stage == stage and exact_action_mapping:
+            # 같은 stage + 동일한 6-action 매핑일 때만 optimizer/scheduler까지 복원한다.
             if "optimizer_state" in ckpt:
                 optimizer.load_state_dict(ckpt["optimizer_state"])
             if "scheduler_state" in ckpt:
                 scheduler.load_state_dict(ckpt["scheduler_state"])
-            start_epoch = ckpt["epoch"] + 1
+            start_epoch = int(ckpt["epoch"]) + 1
             best_f1     = ckpt.get("best_val_macro_f1", -1.0)
             best_epoch  = ckpt.get("best_epoch", 0)
             stale       = ckpt.get("stale", 0)
             history     = ckpt.get("history", [])
-            # best_state 복원 (best_epoch 시점의 가중치)
-            best_state  = ckpt.get("best_model_state", None)
-            print(f"[이어받기] 같은 단계 — epoch {start_epoch}부터 재개 "
-                  f"(best_f1={best_f1:.4f}, stale={stale})", flush=True)
-        else:
-            # ── 이전 단계 이어받기: 모델 가중치(두뇌)만, 옵티마이저 리셋 ──
-            model.load_state_dict(ckpt["model_state"])
+            old_best = ckpt.get("best_model_state")
+            if old_best is not None:
+                best_state, _ = adapt_checkpoint_state(model, old_best, source_classes)
+            print(
+                f"[이어받기] 같은 stage / 6-action 매핑 — epoch {start_epoch}부터 재개 "
+                f"(best_f1={best_f1:.4f}, stale={stale})",
+                flush=True,
+            )
+        elif ckpt_stage == stage:
+            # 구형 5-action 등 클래스 축이 달랐던 체크포인트: 가중치만 매핑한다.
+            # 평가 클래스 구성이 달라지므로 optimizer와 early-stopping 기록은 초기화한다.
             start_epoch = 1
-            print(f"[이어받기] 이전 단계({ckpt_stage}) 가중치 로드 → "
-                  f"epoch 1부터 새 단계 시작", flush=True)
+            print(
+                f"[이어받기] 구형 action 매핑({source_classes})을 6-action으로 확장. "
+                "optimizer/early-stopping 상태는 초기화합니다.",
+                flush=True,
+            )
+        else:
+            # 이전 단계에서 가져온 모델은 가중치만 사용하고 새 stage의 epoch 1부터 시작한다.
+            start_epoch = 1
+            print(
+                f"[이어받기] 이전 stage({ckpt_stage}) 가중치를 6-action 모델에 매핑 "
+                "→ 새 stage epoch 1 시작",
+                flush=True,
+            )
 
     ckpt_path = output_dir / f"checkpoint_stage_{stage}.pt"
 
-    for epoch in range(start_epoch, start_epoch + epochs):
+    epoch_range = range(start_epoch, epochs + 1) if stale < patience else range(0)
+    for epoch in epoch_range:
         t0 = time.time()
         model.train()
         total_loss = seen = 0
@@ -385,7 +467,9 @@ def train_stage(
 
         # epoch마다 체크포인트 저장 (6시간 초과 시 이어받기용)
         torch.save({
+            "checkpoint_format_version": 2,
             "stage": stage, "epoch": epoch,
+            "input_dim": 20, "hidden": HIDDEN,
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict(),
