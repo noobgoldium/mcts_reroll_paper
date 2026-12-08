@@ -53,6 +53,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install dependencies
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pandas pyarrow scikit-learn
+
       - name: Validate trainer and legacy checkpoint compatibility
         run: |
           python -m py_compile q1_classifier.py preprocess.py
@@ -76,11 +81,6 @@ jobs:
 
           print("Python syntax OK; legacy 5-action checkpoint maps into fixed 6-action head.")
           PY
-
-      - name: Install dependencies
-        run: |
-          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
 
       - name: Preprocess → baseline.parquet
         run: |
