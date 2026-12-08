@@ -92,7 +92,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: stage1-baseline-${{ github.run_number }}
+          name: stage1-baseline-${{ github.run_id }}
           path: |
             parquet/baseline.parquet
             training_output/checkpoint_stage_baseline.pt
@@ -130,7 +130,7 @@ jobs:
       - name: Download stage1 artifacts
         uses: actions/download-artifact@v4
         with:
-          name: stage1-baseline-${{ github.run_number }}
+          name: stage1-baseline-${{ github.run_id }}
           path: stage1
 
       - name: Setup files
@@ -175,7 +175,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: stage2-fixed1-${{ github.run_number }}
+          name: stage2-fixed1-${{ github.run_id }}
           path: |
             parquet/baseline.parquet
             parquet/fixed_1.parquet
@@ -214,7 +214,7 @@ jobs:
       - name: Download stage2 artifacts
         uses: actions/download-artifact@v4
         with:
-          name: stage2-fixed1-${{ github.run_number }}
+          name: stage2-fixed1-${{ github.run_id }}
           path: stage2
 
       - name: Setup files
@@ -259,7 +259,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: stage3-fixed2-${{ github.run_number }}
+          name: stage3-fixed2-${{ github.run_id }}
           path: |
             parquet/baseline.parquet
             parquet/fixed_1.parquet
@@ -295,7 +295,7 @@ jobs:
       - name: Download stage3 artifacts
         uses: actions/download-artifact@v4
         with:
-          name: stage3-fixed2-${{ github.run_number }}
+          name: stage3-fixed2-${{ github.run_id }}
           path: stage3
 
       - name: Setup files
@@ -335,7 +335,7 @@ jobs:
       - name: Upload final model
         uses: actions/upload-artifact@v4
         with:
-          name: mcts-policy-final-${{ github.run_number }}
+          name: mcts-policy-final-${{ github.run_id }}
           path: |
             training_output/mcts_policy_mlp_mixed.pt
             training_output/checkpoint_stage_mixed.pt
