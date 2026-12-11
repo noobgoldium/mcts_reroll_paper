@@ -211,6 +211,9 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
             cont_sampled[ci:ci + len(sl)] = cont_arr[sl]
         cont_sampled.flush()
         del cont_sampled
+        # 샘플 캐시가 완성된 뒤 원본 임시 memmap을 제거해 디스크 공간을 회수한다.
+        del cont_arr
+        raw_mmap_path.unlink(missing_ok=True)
         cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r",
                                shape=(len(keep_idx), 5))
         tier_arr   = tier_arr[keep_idx]
