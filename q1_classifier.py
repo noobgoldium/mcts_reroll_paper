@@ -92,20 +92,48 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
         raise ValueError(f"알 수 없는 stage: {stage}. 선택: {list(STAGE_FILES)}")
 
     cache_dir.mkdir(parents=True, exist_ok=True)
-    mmap_path = cache_dir / f"{stage}.mmap"
-    meta_path = cache_dir / f"{stage}.meta.npy"
 
-    # 캐시 히트
+    # 캐시 키에 샘플링 설정을 포함한다. 샘플 크기가 달라져도 캐시가 섞이지 않는다.
+    sampled_mixed = stage == "mixed" and mixed_sample_size is not None
+    cache_key = f"{stage}_sample{mixed_sample_size}" if sampled_mixed else stage
+    mmap_path = cache_dir / f"{cache_key}.mmap"
+    meta_path = cache_dir / f"{cache_key}.meta.npy"
+
+    # 원본 전체 입력은 별도 임시 memmap에 기록한다. 샘플 캐시와 경로를 공유하지 않는다.
+    raw_mmap_path = (
+        cache_dir / f"{stage}_raw.mmap" if sampled_mixed else mmap_path
+    )
+
+    # 입력 Parquet의 크기/수정 시각까지 캐시 유효성에 포함한다.
+    source_signature = []
+    for fname in files:
+        source_path = parquet_dir / fname
+        if not source_path.exists():
+            raise FileNotFoundError(f"Parquet 없음: {source_path}")
+        stat = source_path.stat()
+        source_signature.append((fname, stat.st_size, stat.st_mtime_ns))
+
+    # 캐시 히트: 데이터 원본과 샘플링 설정이 모두 일치할 때만 재사용한다.
     if mmap_path.exists() and meta_path.exists():
         meta = np.load(meta_path, allow_pickle=True).item()
-        n = meta["n"]
-        print(f"  memmap 캐시 로드: {mmap_path} ({n:,}행)", flush=True)
-        cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(n, 5))
-        tier_arr   = meta["tier"]
-        goal_arr   = meta["goal"]
-        action_arr = meta["action"]
-        bid_arr    = meta["bid"]
-        return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, n
+        n = int(meta["n"])
+        expected_sample_size = mixed_sample_size if sampled_mixed else None
+        cache_valid = (
+            meta.get("source_signature") == source_signature
+            and meta.get("mixed_sample_size") == expected_sample_size
+            and mmap_path.stat().st_size >= n * 5 * np.dtype("float32").itemsize
+        )
+        if cache_valid:
+            print(f"  memmap 캐시 로드: {mmap_path} ({n:,}행)", flush=True)
+            cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(n, 5))
+            tier_arr   = meta["tier"]
+            goal_arr   = meta["goal"]
+            action_arr = meta["action"]
+            bid_arr    = meta["bid"]
+            if not (len(tier_arr) == len(goal_arr) == len(action_arr) == len(bid_arr) == n):
+                raise RuntimeError(f"캐시 메타데이터 행 수 불일치: {mmap_path}")
+            return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, n
+        print(f"  캐시 무효화: 원본 데이터/샘플 설정 변경 또는 캐시 손상 ({cache_key})", flush=True)
 
     # 1회 스캔: 총 행 수 파악
     total = 0
@@ -120,7 +148,7 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
     print(f"  총 행 수 스캔: {total:,}", flush=True)
 
     # memmap 할당 (연속 열: float32 × 5)
-    cont_arr   = np.memmap(mmap_path, dtype="float32", mode="w+", shape=(total, 5))
+    cont_arr   = np.memmap(raw_mmap_path, dtype="float32", mode="w+", shape=(total, 5))
     tier_arr   = np.empty(total, dtype=np.uint8)
     goal_arr   = np.empty(total, dtype=np.uint8)
     action_arr = np.empty(total, dtype=np.uint8)
@@ -156,7 +184,7 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
 
     # 실제 유효 행만 슬라이스
     cont_arr.flush()
-    cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(ptr, 5))
+    cont_arr   = np.memmap(raw_mmap_path, dtype="float32", mode="r", shape=(ptr, 5))
     tier_arr   = tier_arr[:ptr]
     goal_arr   = goal_arr[:ptr]
     action_arr = action_arr[:ptr]
@@ -174,15 +202,16 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
             print(f"  mixed 샘플링: 파일{fi}에서 {k:,}/{size_i:,}행", flush=True)
         keep_idx = np.sort(np.concatenate(keep_idx_list))
         # 샘플 memmap 작성
-        mmap_path_s = cache_dir / f"{stage}_sampled.mmap"
-        cont_sampled = np.memmap(mmap_path_s, dtype="float32", mode="w+",
+        # 샘플 입력은 최종 캐시 경로에 기록해, 다음 실행에서도 메타데이터와 함께 재사용한다.
+        cont_sampled = np.memmap(mmap_path, dtype="float32", mode="w+",
                                  shape=(len(keep_idx), 5))
         CHUNK = 500_000
         for ci in range(0, len(keep_idx), CHUNK):
             sl = keep_idx[ci:ci + CHUNK]
             cont_sampled[ci:ci + len(sl)] = cont_arr[sl]
         cont_sampled.flush()
-        cont_arr   = np.memmap(mmap_path_s, dtype="float32", mode="r",
+        del cont_sampled
+        cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r",
                                shape=(len(keep_idx), 5))
         tier_arr   = tier_arr[keep_idx]
         goal_arr   = goal_arr[keep_idx]
@@ -194,6 +223,8 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
     np.save(meta_path, {
         "n": ptr, "tier": tier_arr, "goal": goal_arr,
         "action": action_arr, "bid": bid_arr,
+        "source_signature": source_signature,
+        "mixed_sample_size": mixed_sample_size if sampled_mixed else None,
     })
     print(f"  memmap 완료: {ptr:,}행", flush=True)
     return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, ptr
