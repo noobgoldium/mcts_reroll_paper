@@ -92,20 +92,48 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
         raise ValueError(f"알 수 없는 stage: {stage}. 선택: {list(STAGE_FILES)}")
 
     cache_dir.mkdir(parents=True, exist_ok=True)
-    mmap_path = cache_dir / f"{stage}.mmap"
-    meta_path = cache_dir / f"{stage}.meta.npy"
 
-    # 캐시 히트
+    # 캐시 키에 샘플링 설정을 포함한다. 샘플 크기가 달라져도 캐시가 섞이지 않는다.
+    sampled_mixed = stage == "mixed" and mixed_sample_size is not None
+    cache_key = f"{stage}_sample{mixed_sample_size}" if sampled_mixed else stage
+    mmap_path = cache_dir / f"{cache_key}.mmap"
+    meta_path = cache_dir / f"{cache_key}.meta.npy"
+
+    # 원본 전체 입력은 별도 임시 memmap에 기록한다. 샘플 캐시와 경로를 공유하지 않는다.
+    raw_mmap_path = (
+        cache_dir / f"{stage}_raw.mmap" if sampled_mixed else mmap_path
+    )
+
+    # 입력 Parquet의 크기/수정 시각까지 캐시 유효성에 포함한다.
+    source_signature = []
+    for fname in files:
+        source_path = parquet_dir / fname
+        if not source_path.exists():
+            raise FileNotFoundError(f"Parquet 없음: {source_path}")
+        stat = source_path.stat()
+        source_signature.append((fname, stat.st_size, stat.st_mtime_ns))
+
+    # 캐시 히트: 데이터 원본과 샘플링 설정이 모두 일치할 때만 재사용한다.
     if mmap_path.exists() and meta_path.exists():
         meta = np.load(meta_path, allow_pickle=True).item()
-        n = meta["n"]
-        print(f"  memmap 캐시 로드: {mmap_path} ({n:,}행)", flush=True)
-        cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(n, 5))
-        tier_arr   = meta["tier"]
-        goal_arr   = meta["goal"]
-        action_arr = meta["action"]
-        bid_arr    = meta["bid"]
-        return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, n
+        n = int(meta["n"])
+        expected_sample_size = mixed_sample_size if sampled_mixed else None
+        cache_valid = (
+            meta.get("source_signature") == source_signature
+            and meta.get("mixed_sample_size") == expected_sample_size
+            and mmap_path.stat().st_size >= n * 5 * np.dtype("float32").itemsize
+        )
+        if cache_valid:
+            print(f"  memmap 캐시 로드: {mmap_path} ({n:,}행)", flush=True)
+            cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(n, 5))
+            tier_arr   = meta["tier"]
+            goal_arr   = meta["goal"]
+            action_arr = meta["action"]
+            bid_arr    = meta["bid"]
+            if not (len(tier_arr) == len(goal_arr) == len(action_arr) == len(bid_arr) == n):
+                raise RuntimeError(f"캐시 메타데이터 행 수 불일치: {mmap_path}")
+            return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, n
+        print(f"  캐시 무효화: 원본 데이터/샘플 설정 변경 또는 캐시 손상 ({cache_key})", flush=True)
 
     # 1회 스캔: 총 행 수 파악
     total = 0
@@ -120,7 +148,7 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
     print(f"  총 행 수 스캔: {total:,}", flush=True)
 
     # memmap 할당 (연속 열: float32 × 5)
-    cont_arr   = np.memmap(mmap_path, dtype="float32", mode="w+", shape=(total, 5))
+    cont_arr   = np.memmap(raw_mmap_path, dtype="float32", mode="w+", shape=(total, 5))
     tier_arr   = np.empty(total, dtype=np.uint8)
     goal_arr   = np.empty(total, dtype=np.uint8)
     action_arr = np.empty(total, dtype=np.uint8)
@@ -156,7 +184,7 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
 
     # 실제 유효 행만 슬라이스
     cont_arr.flush()
-    cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r", shape=(ptr, 5))
+    cont_arr   = np.memmap(raw_mmap_path, dtype="float32", mode="r", shape=(ptr, 5))
     tier_arr   = tier_arr[:ptr]
     goal_arr   = goal_arr[:ptr]
     action_arr = action_arr[:ptr]
@@ -174,15 +202,19 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
             print(f"  mixed 샘플링: 파일{fi}에서 {k:,}/{size_i:,}행", flush=True)
         keep_idx = np.sort(np.concatenate(keep_idx_list))
         # 샘플 memmap 작성
-        mmap_path_s = cache_dir / f"{stage}_sampled.mmap"
-        cont_sampled = np.memmap(mmap_path_s, dtype="float32", mode="w+",
+        # 샘플 입력은 최종 캐시 경로에 기록해, 다음 실행에서도 메타데이터와 함께 재사용한다.
+        cont_sampled = np.memmap(mmap_path, dtype="float32", mode="w+",
                                  shape=(len(keep_idx), 5))
         CHUNK = 500_000
         for ci in range(0, len(keep_idx), CHUNK):
             sl = keep_idx[ci:ci + CHUNK]
             cont_sampled[ci:ci + len(sl)] = cont_arr[sl]
         cont_sampled.flush()
-        cont_arr   = np.memmap(mmap_path_s, dtype="float32", mode="r",
+        del cont_sampled
+        # 샘플 캐시가 완성된 뒤 원본 임시 memmap을 제거해 디스크 공간을 회수한다.
+        del cont_arr
+        raw_mmap_path.unlink(missing_ok=True)
+        cont_arr   = np.memmap(mmap_path, dtype="float32", mode="r",
                                shape=(len(keep_idx), 5))
         tier_arr   = tier_arr[keep_idx]
         goal_arr   = goal_arr[keep_idx]
@@ -194,6 +226,8 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
     np.save(meta_path, {
         "n": ptr, "tier": tier_arr, "goal": goal_arr,
         "action": action_arr, "bid": bid_arr,
+        "source_signature": source_signature,
+        "mixed_sample_size": mixed_sample_size if sampled_mixed else None,
     })
     print(f"  memmap 완료: {ptr:,}행", flush=True)
     return cont_arr, tier_arr, goal_arr, action_arr, bid_arr, ptr
@@ -318,6 +352,123 @@ def predict(model, loader, device):
         ps.append(model(x.to(device)).argmax(1).cpu().numpy())
         ys.append(y.numpy())
     return np.concatenate(ys), np.concatenate(ps)
+
+
+def action_diagnostics(y_true, y_pred, title: str, verbose: bool = True) -> dict:
+    """Class-wise action preference, prediction share, precision/recall/F1 and confusions."""
+    labels = np.arange(len(ACTIONS))
+    names = [ACTIONS[i] for i in labels]
+    report = classification_report(
+        y_true, y_pred, labels=labels, target_names=names,
+        output_dict=True, zero_division=0,
+    )
+    true_n = np.bincount(y_true, minlength=len(ACTIONS))
+    pred_n = np.bincount(y_pred, minlength=len(ACTIONS))
+    n = max(len(y_true), 1)
+    matrix = confusion_matrix(y_true, y_pred, labels=labels)
+    result = {
+        "true_counts": {ACTIONS[i]: int(true_n[i]) for i in labels},
+        "predicted_counts": {ACTIONS[i]: int(pred_n[i]) for i in labels},
+        "classification_report": report,
+        "confusion_matrix": matrix.tolist(),
+    }
+    if verbose:
+        print(f"\\n[{title}] 행동별 선호/성능 (실제 비중 | 예측 비중 | 정밀도 | 재현율 | F1)", flush=True)
+        for i, name in enumerate(names):
+            m = report[name]
+            print(
+                f"  {name:<24} {true_n[i]/n:6.1%} | {pred_n[i]/n:6.1%} | "
+                f"{m['precision']:.3f} | {m['recall']:.3f} | {m['f1-score']:.3f} "
+                f"(n={true_n[i]:,})", flush=True
+            )
+        for i, name in enumerate(names):
+            row = matrix[i].copy()
+            row[i] = 0
+            if row.sum():
+                j = int(row.argmax())
+                print(f"  오판 패턴: 실제 {name} → {ACTIONS[j]} 예측 {row[j]:,}건", flush=True)
+    return result
+
+
+def behavior_profiles(action_arr, tier_arr, goal_arr, cont_arr, indices, title: str) -> dict:
+    """Summarize observed action choices in bounded-memory chunks."""
+    action_counts = np.zeros(len(ACTIONS), dtype=np.int64)
+    tier_counts = np.zeros((5, len(ACTIONS)), dtype=np.int64)
+    goal_counts = np.zeros((10, len(ACTIONS)), dtype=np.int64)
+    feature_sums = np.zeros((len(ACTIONS), len(CONTINUOUS)), dtype=np.float64)
+    feature_counts = np.zeros(len(ACTIONS), dtype=np.int64)
+
+    # Do not materialize the entire test feature matrix: the dataset can contain
+    # tens of millions of rows and this diagnostic must not cause an OOM.
+    chunk_size = 500_000
+    for start_idx in range(0, len(indices), chunk_size):
+        ix = indices[start_idx:start_idx + chunk_size]
+        a = np.asarray(action_arr[ix], dtype=np.int64)
+        t = np.asarray(tier_arr[ix], dtype=np.int64)
+        g = np.asarray(goal_arr[ix], dtype=np.int64)
+        x = np.asarray(cont_arr[ix], dtype=np.float32)
+
+        action_counts += np.bincount(a, minlength=len(ACTIONS))
+        for tier in range(5):
+            mask = t == tier
+            if mask.any():
+                tier_counts[tier] += np.bincount(a[mask], minlength=len(ACTIONS))
+        for goal in range(10):
+            mask = g == goal
+            if mask.any():
+                goal_counts[goal] += np.bincount(a[mask], minlength=len(ACTIONS))
+        for action_id in range(len(ACTIONS)):
+            mask = a == action_id
+            if mask.any():
+                feature_sums[action_id] += x[mask].sum(axis=0, dtype=np.float64)
+                feature_counts[action_id] += int(mask.sum())
+
+    total = max(int(action_counts.sum()), 1)
+    print(f"\\n[{title}] 관측된 정책 성향", flush=True)
+    print("  전체 행동 비중: " + " | ".join(
+        f"{ACTIONS[i]}={action_counts[i]/total:.1%}" for i in range(len(ACTIONS))
+    ), flush=True)
+
+    by_tier, by_goal, by_action_state = {}, {}, {}
+    for tier in range(5):
+        denom = int(tier_counts[tier].sum())
+        if denom:
+            share = tier_counts[tier] / denom
+            by_tier[str(tier)] = {ACTIONS[i]: float(share[i]) for i in range(len(ACTIONS))}
+            top = np.argsort(share)[::-1][:3]
+            print(f"  tier {tier} 선호: " + ", ".join(
+                f"{ACTIONS[i]} {share[i]:.1%}" for i in top
+            ), flush=True)
+    for goal in range(10):
+        denom = int(goal_counts[goal].sum())
+        if denom:
+            share = goal_counts[goal] / denom
+            by_goal[str(goal)] = {ACTIONS[i]: float(share[i]) for i in range(len(ACTIONS))}
+            top = np.argsort(share)[::-1][:2]
+            print(f"  goal {goal} 선호: " + ", ".join(
+                f"{ACTIONS[i]} {share[i]:.1%}" for i in top
+            ), flush=True)
+    print("  행동별 상태 평균(원본 특성값):", flush=True)
+    for action_id, name in ACTIONS.items():
+        count = int(feature_counts[action_id])
+        if count:
+            means = feature_sums[action_id] / count
+            by_action_state[name] = {
+                k: float(v) for k, v in zip(CONTINUOUS, means)
+            }
+            print(f"    {name} (n={count:,}): " + ", ".join(
+                f"{k}={v:.4f}" for k, v in zip(CONTINUOUS, means)
+            ), flush=True)
+
+    return {
+        "action_counts": {ACTIONS[i]: int(action_counts[i]) for i in range(len(ACTIONS))},
+        "action_shares": {
+            ACTIONS[i]: float(action_counts[i]/total) for i in range(len(ACTIONS))
+        },
+        "resource_tier_action_shares": by_tier,
+        "goal_action_shares": by_goal,
+        "mean_state_by_action": by_action_state,
+    }
 
 
 def adapt_checkpoint_state(model: nn.Module, source_state: dict, source_classes: list[int] | None):
@@ -534,6 +685,10 @@ def train_stage(
         val_f1  = f1_score(y_true, y_pred, average="macro",
                            labels=np.arange(len(classes)), zero_division=0)
         val_acc = accuracy_score(y_true, y_pred)
+        # Epoch마다 어떤 행동을 선호하고, 어떤 행동을 구분하지 못하는지 출력한다.
+        val_action_diag = action_diagnostics(
+            y_true, y_pred, f"{stage} epoch {epoch} VALIDATION", verbose=True
+        )
         scheduler.step()
 
         ep_hist = {
@@ -590,6 +745,10 @@ def train_stage(
     report = classification_report(y_true, y_pred, labels=np.arange(len(classes)),
                                    target_names=names, output_dict=True, zero_division=0)
     matrix = confusion_matrix(y_true, y_pred, labels=np.arange(len(classes)))
+    test_action_diag = action_diagnostics(y_true, y_pred, f"{stage} TEST", verbose=True)
+    test_behavior = behavior_profiles(
+        action_arr, tier_arr, goal_arr, cont_arr, test_idx, f"{stage} TEST DATA"
+    )
     metrics = {
         "stage": stage,
         "test_accuracy":          float(accuracy_score(y_true, y_pred)),
@@ -600,6 +759,8 @@ def train_stage(
         "best_epoch": best_epoch,
         "classification_report": report,
         "confusion_matrix": matrix.tolist(),
+        "action_diagnostics": test_action_diag,
+        "observed_behavior_profiles": test_behavior,
         "elapsed_seconds": time.time() - started,
     }
     (output_dir / f"metrics_{stage}.json").write_text(
