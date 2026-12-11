@@ -354,6 +354,94 @@ def predict(model, loader, device):
     return np.concatenate(ys), np.concatenate(ps)
 
 
+def action_diagnostics(y_true, y_pred, title: str, verbose: bool = True) -> dict:
+    """Class-wise action preference, prediction share, precision/recall/F1 and confusions."""
+    labels = np.arange(len(ACTIONS))
+    names = [ACTIONS[i] for i in labels]
+    report = classification_report(
+        y_true, y_pred, labels=labels, target_names=names,
+        output_dict=True, zero_division=0,
+    )
+    true_n = np.bincount(y_true, minlength=len(ACTIONS))
+    pred_n = np.bincount(y_pred, minlength=len(ACTIONS))
+    n = max(len(y_true), 1)
+    matrix = confusion_matrix(y_true, y_pred, labels=labels)
+    result = {
+        "true_counts": {ACTIONS[i]: int(true_n[i]) for i in labels},
+        "predicted_counts": {ACTIONS[i]: int(pred_n[i]) for i in labels},
+        "classification_report": report,
+        "confusion_matrix": matrix.tolist(),
+    }
+    if verbose:
+        print(f"\\n[{title}] 행동별 선호/성능 (실제 비중 | 예측 비중 | 정밀도 | 재현율 | F1)", flush=True)
+        for i, name in enumerate(names):
+            m = report[name]
+            print(
+                f"  {name:<24} {true_n[i]/n:6.1%} | {pred_n[i]/n:6.1%} | "
+                f"{m['precision']:.3f} | {m['recall']:.3f} | {m['f1-score']:.3f} "
+                f"(n={true_n[i]:,})", flush=True
+            )
+        for i, name in enumerate(names):
+            row = matrix[i].copy()
+            row[i] = 0
+            if row.sum():
+                j = int(row.argmax())
+                print(f"  오판 패턴: 실제 {name} → {ACTIONS[j]} 예측 {row[j]:,}건", flush=True)
+    return result
+
+
+def behavior_profiles(action_arr, tier_arr, goal_arr, cont_arr, indices, title: str) -> dict:
+    """Summarize observed action choices by tier/goal and the state associated with each action."""
+    a = np.asarray(action_arr[indices], dtype=np.int64)
+    t = np.asarray(tier_arr[indices], dtype=np.int64)
+    g = np.asarray(goal_arr[indices], dtype=np.int64)
+    x = np.asarray(cont_arr[indices], dtype=np.float32)
+    total = max(len(a), 1)
+    counts = np.bincount(a, minlength=len(ACTIONS))
+    print(f"\\n[{title}] 관측된 정책 성향", flush=True)
+    print("  전체 행동 비중: " + " | ".join(
+        f"{ACTIONS[i]}={counts[i]/total:.1%}" for i in range(len(ACTIONS))
+    ), flush=True)
+
+    by_tier, by_goal, by_action_state = {}, {}, {}
+    for tier in range(5):
+        mask = t == tier
+        if mask.any():
+            c = np.bincount(a[mask], minlength=len(ACTIONS))
+            share = c / int(mask.sum())
+            by_tier[str(tier)] = {ACTIONS[i]: float(share[i]) for i in range(len(ACTIONS))}
+            top = np.argsort(share)[::-1][:3]
+            print(f"  tier {tier} 선호: " + ", ".join(
+                f"{ACTIONS[i]} {share[i]:.1%}" for i in top
+            ), flush=True)
+    for goal in range(10):
+        mask = g == goal
+        if mask.any():
+            c = np.bincount(a[mask], minlength=len(ACTIONS))
+            share = c / int(mask.sum())
+            by_goal[str(goal)] = {ACTIONS[i]: float(share[i]) for i in range(len(ACTIONS))}
+            top = np.argsort(share)[::-1][:2]
+            print(f"  goal {goal} 선호: " + ", ".join(
+                f"{ACTIONS[i]} {share[i]:.1%}" for i in top
+            ), flush=True)
+    print("  행동별 상태 평균(원본 특성값):", flush=True)
+    for i, name in ACTIONS.items():
+        mask = a == i
+        if mask.any():
+            means = x[mask].mean(axis=0)
+            by_action_state[name] = {k: float(v) for k, v in zip(CONTINUOUS, means)}
+            print(f"    {name}: " + ", ".join(
+                f"{k}={v:.4f}" for k, v in zip(CONTINUOUS, means)
+            ), flush=True)
+    return {
+        "action_counts": {ACTIONS[i]: int(counts[i]) for i in range(len(ACTIONS))},
+        "action_shares": {ACTIONS[i]: float(counts[i]/total) for i in range(len(ACTIONS))},
+        "resource_tier_action_shares": by_tier,
+        "goal_action_shares": by_goal,
+        "mean_state_by_action": by_action_state,
+    }
+
+
 def adapt_checkpoint_state(model: nn.Module, source_state: dict, source_classes: list[int] | None):
     """Map a legacy variable-width action head into the fixed six-action head.
 
