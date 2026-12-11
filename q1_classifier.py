@@ -78,8 +78,13 @@ def seed_all(seed: int) -> None:
 
 # ── 데이터 로드 ──────────────────────────────────────────────────────────────
 
-def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path):
-    """Parquet → numpy memmap 변환. 이미 변환된 경우 재사용."""
+def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
+                           mixed_sample_size: int | None = None):
+    """Parquet → numpy memmap 변환. 이미 변환된 경우 재사용.
+
+    mixed stage에서 mixed_sample_size 를 지정하면 각 parquet 파일에서
+    균등하게 최대 mixed_sample_size 행을 샘플링한다 (fixed_2와 차별화).
+    """
     import pyarrow.parquet as pq
 
     files = STAGE_FILES.get(stage)
@@ -122,7 +127,9 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path):
     bid_arr    = np.empty(total, dtype=np.int64)
 
     ptr = 0
+    file_boundaries = []  # (start, end) per file — mixed 균등 샘플링에 사용
     for fname in files:
+        file_start = ptr
         path = parquet_dir / fname
         pf = pq.ParquetFile(path)
         for batch in pf.iter_batches(batch_size=200_000, columns=REQUIRED):
@@ -144,6 +151,7 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path):
             action_arr[ptr:ptr+n] = df["best_action"].to_numpy(dtype=np.uint8)
             bid_arr   [ptr:ptr+n] = df["biscuit_id"].to_numpy(dtype=np.int64)
             ptr += n
+        file_boundaries.append((file_start, ptr))
         print(f"  {fname}: ptr={ptr:,}", flush=True)
 
     # 실제 유효 행만 슬라이스
@@ -153,6 +161,35 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path):
     goal_arr   = goal_arr[:ptr]
     action_arr = action_arr[:ptr]
     bid_arr    = bid_arr[:ptr]
+
+    # mixed stage 균등 샘플링: 각 parquet 파일에서 N행씩 뽑아 fixed_2와 차별화
+    if stage == "mixed" and mixed_sample_size is not None and len(file_boundaries) > 1:
+        rng = np.random.default_rng(42)
+        keep_idx_list = []
+        for fi, (fs, fe) in enumerate(file_boundaries):
+            size_i = fe - fs
+            k = min(mixed_sample_size, size_i)
+            sampled = rng.choice(size_i, size=k, replace=False) + fs
+            keep_idx_list.append(sampled)
+            print(f"  mixed 샘플링: 파일{fi}에서 {k:,}/{size_i:,}행", flush=True)
+        keep_idx = np.sort(np.concatenate(keep_idx_list))
+        # 샘플 memmap 작성
+        mmap_path_s = cache_dir / f"{stage}_sampled.mmap"
+        cont_sampled = np.memmap(mmap_path_s, dtype="float32", mode="w+",
+                                 shape=(len(keep_idx), 5))
+        CHUNK = 500_000
+        for ci in range(0, len(keep_idx), CHUNK):
+            sl = keep_idx[ci:ci + CHUNK]
+            cont_sampled[ci:ci + len(sl)] = cont_arr[sl]
+        cont_sampled.flush()
+        cont_arr   = np.memmap(mmap_path_s, dtype="float32", mode="r",
+                               shape=(len(keep_idx), 5))
+        tier_arr   = tier_arr[keep_idx]
+        goal_arr   = goal_arr[keep_idx]
+        action_arr = action_arr[keep_idx]
+        bid_arr    = bid_arr[keep_idx]
+        ptr        = len(keep_idx)
+        print(f"  mixed 균등 샘플링 완료: 총 {ptr:,}행 (파일당 최대 {mixed_sample_size:,})", flush=True)
 
     np.save(meta_path, {
         "n": ptr, "tier": tier_arr, "goal": goal_arr,
@@ -354,6 +391,7 @@ def train_stage(
     patience: int,
     seed: int,
     num_threads: int,
+    mixed_sample_size: int | None = None,
 ) -> Path:
     seed_all(seed)
     torch.set_num_threads(num_threads)
@@ -362,7 +400,8 @@ def train_stage(
 
     cache_dir = output_dir / "mmap_cache"
     cont_arr, tier_arr, goal_arr, action_arr, bid_arr, n_rows = \
-        load_parquet_to_memmap(parquet_dir, stage, cache_dir)
+        load_parquet_to_memmap(parquet_dir, stage, cache_dir,
+                               mixed_sample_size=mixed_sample_size)
 
     # make_split용 임시 DataFrame (가벼운 컬럼만)
     df_split = pd.DataFrame({
@@ -374,11 +413,24 @@ def train_stage(
     train_idx, val_idx, test_idx = make_split(df_split, seed)
     print(f"Split — train:{len(train_idx):,} val:{len(val_idx):,} test:{len(test_idx):,}", flush=True)
 
-    # 스케일러: train 셋에서만 fit (memmap 슬라이싱은 복사 발생 → 배치 단위)
-    scaler = StandardScaler()
-    for start in range(0, len(train_idx), 100_000):
-        scaler.partial_fit(np.array(cont_arr[train_idx[start:start + 100_000]]))
-    scale = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
+    # 스케일러: 이전 단계 체크포인트가 있으면 상속, 없으면 새로 fit
+    # (단계 전환 시 입력 분포 일관성 유지)
+    _inherited_scaler = False
+    if resume_path:
+        _pre = torch.load(Path(resume_path), map_location="cpu")
+        if _pre.get("stage") != stage and "scaler_mean" in _pre and "scaler_scale" in _pre:
+            scaler_mean = np.array(_pre["scaler_mean"], dtype=np.float64)
+            scale       = np.array(_pre["scaler_scale"], dtype=np.float64)
+            _inherited_scaler = True
+            print(f"[Scaler] 이전 단계({_pre.get('stage')}) scaler 상속", flush=True)
+
+    if not _inherited_scaler:
+        scaler = StandardScaler()
+        for start in range(0, len(train_idx), 100_000):
+            scaler.partial_fit(np.array(cont_arr[train_idx[start:start + 100_000]]))
+        scaler_mean = scaler.mean_
+        scale       = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
+        print(f"[Scaler] 새로 fit (n_train={len(train_idx):,})", flush=True)
 
     # 모든 stage에서 출력 인덱스는 best_action과 동일하게 0..5로 고정한다.
     # Fixed 2에서 action 0이 관측되지 않아도 출력 뉴런은 제거하지 않는다.
@@ -386,7 +438,7 @@ def train_stage(
     encode  = np.arange(len(ACTIONS), dtype=np.int64)
 
     collate = make_collator(cont_arr, tier_arr, goal_arr, action_arr,
-                            scaler.mean_, scale, encode)
+                            scaler_mean, scale, encode)
 
     def make_loader(idx, shuffle):
         return DataLoader(IndexDataset(idx), batch_size=batch_size,
@@ -514,8 +566,8 @@ def train_stage(
             "stale": stale,
             "history": history,
             "classes": classes,
-            "scaler_mean": scaler.mean_.tolist(),
-            "scaler_scale": scale.tolist(),
+            "scaler_mean": np.asarray(scaler_mean).tolist(),
+            "scaler_scale": np.asarray(scale).tolist(),
             "seed": seed,
         }, ckpt_path)
         pd.DataFrame(history).to_csv(output_dir / f"history_{stage}.csv", index=False)
@@ -562,7 +614,7 @@ def train_stage(
         "input_dim": 20, "hidden": HIDDEN, "dropout": 0.2,
         "classes": classes, "action_names": ACTIONS,
         "continuous_features": CONTINUOUS,
-        "scaler_mean": scaler.mean_.tolist(), "scaler_scale": scale.tolist(),
+        "scaler_mean": np.asarray(scaler_mean).tolist(), "scaler_scale": np.asarray(scale).tolist(),
         "categorical_encoding": {"resource_tier": list(range(5)), "goal_id": list(range(10))},
         "metrics": metrics, "seed": seed,
     }, final_path)
@@ -585,7 +637,9 @@ def main():
     parser.add_argument("--learning-rate",type=float, default=1e-3)
     parser.add_argument("--patience",     type=int, default=8)
     parser.add_argument("--seed",         type=int, default=SEED)
-    parser.add_argument("--num-threads",  type=int, default=2)
+    parser.add_argument("--num-threads",       type=int, default=2)
+    parser.add_argument("--mixed-sample-size", type=int, default=None,
+                        help="mixed 단계: 파일당 최대 샘플 행 수 (기본: 제한 없음)")
     args = parser.parse_args()
 
     print(f"=== 단계: {args.stage} ===", flush=True)
@@ -601,6 +655,7 @@ def main():
         patience=args.patience,
         seed=args.seed,
         num_threads=args.num_threads,
+        mixed_sample_size=args.mixed_sample_size,
     )
 
 

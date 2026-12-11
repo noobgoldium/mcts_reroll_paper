@@ -432,7 +432,8 @@ jobs:
             --epochs "${{ inputs.epochs }}" \
             --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" \
-            --seed "${{ inputs.seed }}"
+            --seed "${{ inputs.seed }}" \
+            --mixed-sample-size 3000000
 
       - name: Upload final model
         if: ${{ always() }}
