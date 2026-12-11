@@ -391,51 +391,80 @@ def action_diagnostics(y_true, y_pred, title: str, verbose: bool = True) -> dict
 
 
 def behavior_profiles(action_arr, tier_arr, goal_arr, cont_arr, indices, title: str) -> dict:
-    """Summarize observed action choices by tier/goal and the state associated with each action."""
-    a = np.asarray(action_arr[indices], dtype=np.int64)
-    t = np.asarray(tier_arr[indices], dtype=np.int64)
-    g = np.asarray(goal_arr[indices], dtype=np.int64)
-    x = np.asarray(cont_arr[indices], dtype=np.float32)
-    total = max(len(a), 1)
-    counts = np.bincount(a, minlength=len(ACTIONS))
+    """Summarize observed action choices in bounded-memory chunks."""
+    action_counts = np.zeros(len(ACTIONS), dtype=np.int64)
+    tier_counts = np.zeros((5, len(ACTIONS)), dtype=np.int64)
+    goal_counts = np.zeros((10, len(ACTIONS)), dtype=np.int64)
+    feature_sums = np.zeros((len(ACTIONS), len(CONTINUOUS)), dtype=np.float64)
+    feature_counts = np.zeros(len(ACTIONS), dtype=np.int64)
+
+    # Do not materialize the entire test feature matrix: the dataset can contain
+    # tens of millions of rows and this diagnostic must not cause an OOM.
+    chunk_size = 500_000
+    for start_idx in range(0, len(indices), chunk_size):
+        ix = indices[start_idx:start_idx + chunk_size]
+        a = np.asarray(action_arr[ix], dtype=np.int64)
+        t = np.asarray(tier_arr[ix], dtype=np.int64)
+        g = np.asarray(goal_arr[ix], dtype=np.int64)
+        x = np.asarray(cont_arr[ix], dtype=np.float32)
+
+        action_counts += np.bincount(a, minlength=len(ACTIONS))
+        for tier in range(5):
+            mask = t == tier
+            if mask.any():
+                tier_counts[tier] += np.bincount(a[mask], minlength=len(ACTIONS))
+        for goal in range(10):
+            mask = g == goal
+            if mask.any():
+                goal_counts[goal] += np.bincount(a[mask], minlength=len(ACTIONS))
+        for action_id in range(len(ACTIONS)):
+            mask = a == action_id
+            if mask.any():
+                feature_sums[action_id] += x[mask].sum(axis=0, dtype=np.float64)
+                feature_counts[action_id] += int(mask.sum())
+
+    total = max(int(action_counts.sum()), 1)
     print(f"\\n[{title}] 관측된 정책 성향", flush=True)
     print("  전체 행동 비중: " + " | ".join(
-        f"{ACTIONS[i]}={counts[i]/total:.1%}" for i in range(len(ACTIONS))
+        f"{ACTIONS[i]}={action_counts[i]/total:.1%}" for i in range(len(ACTIONS))
     ), flush=True)
 
     by_tier, by_goal, by_action_state = {}, {}, {}
     for tier in range(5):
-        mask = t == tier
-        if mask.any():
-            c = np.bincount(a[mask], minlength=len(ACTIONS))
-            share = c / int(mask.sum())
+        denom = int(tier_counts[tier].sum())
+        if denom:
+            share = tier_counts[tier] / denom
             by_tier[str(tier)] = {ACTIONS[i]: float(share[i]) for i in range(len(ACTIONS))}
             top = np.argsort(share)[::-1][:3]
             print(f"  tier {tier} 선호: " + ", ".join(
                 f"{ACTIONS[i]} {share[i]:.1%}" for i in top
             ), flush=True)
     for goal in range(10):
-        mask = g == goal
-        if mask.any():
-            c = np.bincount(a[mask], minlength=len(ACTIONS))
-            share = c / int(mask.sum())
+        denom = int(goal_counts[goal].sum())
+        if denom:
+            share = goal_counts[goal] / denom
             by_goal[str(goal)] = {ACTIONS[i]: float(share[i]) for i in range(len(ACTIONS))}
             top = np.argsort(share)[::-1][:2]
             print(f"  goal {goal} 선호: " + ", ".join(
                 f"{ACTIONS[i]} {share[i]:.1%}" for i in top
             ), flush=True)
     print("  행동별 상태 평균(원본 특성값):", flush=True)
-    for i, name in ACTIONS.items():
-        mask = a == i
-        if mask.any():
-            means = x[mask].mean(axis=0)
-            by_action_state[name] = {k: float(v) for k, v in zip(CONTINUOUS, means)}
-            print(f"    {name}: " + ", ".join(
+    for action_id, name in ACTIONS.items():
+        count = int(feature_counts[action_id])
+        if count:
+            means = feature_sums[action_id] / count
+            by_action_state[name] = {
+                k: float(v) for k, v in zip(CONTINUOUS, means)
+            }
+            print(f"    {name} (n={count:,}): " + ", ".join(
                 f"{k}={v:.4f}" for k, v in zip(CONTINUOUS, means)
             ), flush=True)
+
     return {
-        "action_counts": {ACTIONS[i]: int(counts[i]) for i in range(len(ACTIONS))},
-        "action_shares": {ACTIONS[i]: float(counts[i]/total) for i in range(len(ACTIONS))},
+        "action_counts": {ACTIONS[i]: int(action_counts[i]) for i in range(len(ACTIONS))},
+        "action_shares": {
+            ACTIONS[i]: float(action_counts[i]/total) for i in range(len(ACTIONS))
+        },
         "resource_tier_action_shares": by_tier,
         "goal_action_shares": by_goal,
         "mean_state_by_action": by_action_state,
