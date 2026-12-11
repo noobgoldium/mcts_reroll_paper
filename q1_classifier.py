@@ -656,6 +656,10 @@ def train_stage(
         val_f1  = f1_score(y_true, y_pred, average="macro",
                            labels=np.arange(len(classes)), zero_division=0)
         val_acc = accuracy_score(y_true, y_pred)
+        # Epoch마다 어떤 행동을 선호하고, 어떤 행동을 구분하지 못하는지 출력한다.
+        val_action_diag = action_diagnostics(
+            y_true, y_pred, f"{stage} epoch {epoch} VALIDATION", verbose=True
+        )
         scheduler.step()
 
         ep_hist = {
@@ -712,6 +716,10 @@ def train_stage(
     report = classification_report(y_true, y_pred, labels=np.arange(len(classes)),
                                    target_names=names, output_dict=True, zero_division=0)
     matrix = confusion_matrix(y_true, y_pred, labels=np.arange(len(classes)))
+    test_action_diag = action_diagnostics(y_true, y_pred, f"{stage} TEST", verbose=True)
+    test_behavior = behavior_profiles(
+        action_arr, tier_arr, goal_arr, cont_arr, test_idx, f"{stage} TEST DATA"
+    )
     metrics = {
         "stage": stage,
         "test_accuracy":          float(accuracy_score(y_true, y_pred)),
@@ -722,6 +730,8 @@ def train_stage(
         "best_epoch": best_epoch,
         "classification_report": report,
         "confusion_matrix": matrix.tolist(),
+        "action_diagnostics": test_action_diag,
+        "observed_behavior_profiles": test_behavior,
         "elapsed_seconds": time.time() - started,
     }
     (output_dir / f"metrics_{stage}.json").write_text(
