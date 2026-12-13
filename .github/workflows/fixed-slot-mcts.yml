@@ -95,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: feat/fixed-slot-mcts-dataset
+          ref: main
 
       - name: Repair Ubuntu mirrors and install GCC 14
         run: |
@@ -172,14 +172,14 @@ jobs:
       - name: Validate and merge all policy groups
         run: |
           python3 merge_fixed_slot_chunks.py \
-            --input-dir chunks --output-dir merged \
+            --input-dir chunks --output-dir merged_v2 \
             --tier "${{ inputs.tier }}" --goals "${{ inputs.goals }}" \
             --chunks "${{ inputs.chunks }}" --chunk-size "${{ inputs.chunk_size }}"
       - name: Commit merged CSVs to repository
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add merged/*.csv
+          git add merged_v2/*.csv
           if git diff --cached --quiet; then
             echo "No merged CSV changes to commit."
           else
@@ -189,6 +189,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: initial-match-policy-comparison-t${{ inputs.tier }}
-          path: merged/*.csv
+          path: merged_v2/*.csv
           retention-days: 90
           if-no-files-found: error
