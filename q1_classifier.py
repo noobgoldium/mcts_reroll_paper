@@ -801,9 +801,28 @@ def main():
     parser.add_argument("--num-threads",       type=int, default=2)
     parser.add_argument("--mixed-sample-size", type=int, default=None,
                         help="mixed 단계: 파일당 최대 샘플 행 수 (기본: 제한 없음)")
+    parser.add_argument("--arch", choices=["mlp", "slot"], default="mlp",
+                        help="mlp: 기존 전역 특성 MLP(기본, 기존 체크포인트 호환). "
+                             "slot: 슬롯 인식 모델 + Q 보조 헤드 (parquet_v2 필요, slot_policy.py)")
+    parser.add_argument("--sample-per-file", type=int, default=None,
+                        help="[slot] 모든 stage: parquet 파일당 최대 사용 행 수 (디스크/메모리 제한용)")
+    parser.add_argument("--q-weight", type=float, default=0.3, help="[slot] Q 보조 손실 가중치")
+    parser.add_argument("--q-visit-cap", type=float, default=100.0,
+                        help="[slot] Q 손실에서 방문 횟수 신뢰도 가중치 상한")
     args = parser.parse_args()
 
-    print(f"=== 단계: {args.stage} ===", flush=True)
+    print(f"=== 단계: {args.stage} (arch={args.arch}) ===", flush=True)
+
+    if args.arch == "slot":
+        from slot_policy import train_stage_slot
+        train_stage_slot(
+            parquet_dir=args.parquet_dir, stage=args.stage, output_dir=args.output_dir,
+            resume_path=args.resume, epochs=args.epochs, batch_size=args.batch_size,
+            lr=args.learning_rate, patience=args.patience, seed=args.seed,
+            num_threads=args.num_threads, sample_per_file=args.sample_per_file,
+            q_weight=args.q_weight, q_visit_cap=args.q_visit_cap,
+        )
+        return
 
     train_stage(
         parquet_dir=args.parquet_dir,

@@ -156,6 +156,14 @@ def main():
     except ImportError as e:
         print(f"(c) 건너뜀(의존성 없음): {e}")
 
+    # (d) 회귀: tier 4 처럼 budget_g 가 uint16 을 넘어도 값이 보존되어야 한다
+    big = pd.read_csv(new_csv, nrows=2000)
+    big["budget_g"] = 103_286
+    big["bg_spent"] = 70_000
+    cols, _ = P.transform(big.copy())
+    assert int(cols["budget_g"].max()) == 103_286 and int(cols["bg_spent"].max()) == 70_000
+    print("(d) 큰 budget_g/bg_spent 보존 OK")
+
     # 크기 추정
     row_bytes = sum(np.dtype(P.NP[k]).itemsize for _, k in P.SPEC)
     comp = (tmp / "pq_new" / "baseline.parquet").stat().st_size / n
