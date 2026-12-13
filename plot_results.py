@@ -92,6 +92,7 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
         row, col = divmod(idx, ncols)
         ax = axes[row][col]
         g = df[df["goal_id"] == goal]
+        tops = []
 
         for si, mas in enumerate([1, 2]):
             part = g[g["matched_at_switch"] == mas].set_index("resource_tier")
@@ -121,18 +122,19 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
                 fmt="none", color="#191919", linewidth=1, capsize=3, zorder=4,
             )
             # 직접 레이블 (대비 WARN 해소)
-            for bar, h in zip(bars, heights):
+            for bar, h, hi in zip(bars, heights, hi_errs):
                 if np.isfinite(h):
-                    ax.text(bar.get_x() + bar.get_width() / 2, h + 0.012,
-                            f"{h:.2f}", ha="center", va="bottom",
+                    ax.text(bar.get_x() + bar.get_width() / 2, h + hi + 0.008,
+                            f"{h * 100:.0f}", ha="center", va="bottom",
                             fontsize=5.5, color=TEXT_PRI)
+            tops.extend(h + hi for h, hi in zip(heights, hi_errs) if np.isfinite(h))
 
         ax.set_title(f"목표 {goal}", fontweight="bold")
         ax.set_xticks(x)
         ax.set_xticklabels([f"T{t}" for t in tiers])
         ax.set_xlabel("자원 티어")
         ax.set_ylabel("목표 달성률")
-        ax.set_ylim(0, 1.15)
+        ax.set_ylim(0, min(1.0, max(tops) * 1.18) if tops else 1.0)
         ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(xmax=1, decimals=0))
 
     # 빈 칸 숨기기
@@ -145,14 +147,14 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
         mpatches.Patch(color=SWITCH_COLORS[1], label=SWITCH_LABELS[1]),
         mpatches.Patch(color=SWITCH_COLORS[2], label=SWITCH_LABELS[2]),
     ]
+    fig.tight_layout(rect=[0, 0.07, 1, 0.97])
     fig.legend(handles=handles, loc="lower center", ncol=2,
-               frameon=False, fontsize=9, bbox_to_anchor=(0.5, -0.02))
-    fig.text(0.5, -0.055,
-             "주의: MCTS 관측 경로 기반 비교이며 무작위 배정 인과 실험이 아님.\n"
-             "에러바 = 95% bootstrap CI.",
+               frameon=False, fontsize=9, bbox_to_anchor=(0.5, 0.03))
+    fig.text(0.5, 0.004,
+             "주의: MCTS 관측 경로 기반 비교이며 무작위 배정 인과 실험이 아님. "
+             "막대 위 숫자 = 달성률(%), 에러바 = 95% CI.",
              ha="center", fontsize=7.5, color=TEXT_SEC)
 
-    fig.tight_layout()
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
     print(f"Q1 그래프 저장: {out_path}")
@@ -176,6 +178,9 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
                              sharey=False, squeeze=False)
     fig.suptitle("Q2 — 잔여 빛도우 수별 슬롯 매칭 점수 비율 vs Feynman 기준선\n(목표 스펙 × 자원 티어)",
                  fontsize=13, fontweight="bold", color=TEXT_PRI, y=1.01)
+
+    lows = pd.concat([df["mean_slot_score_ratio"], df["mean_feynman_reference"]]).dropna()
+    y_lo = float(max(0.0, np.floor((lows.min() - 0.05) * 10) / 10)) if len(lows) else 0.0
 
     for idx, goal in enumerate(goals):
         row, col = divmod(idx, ncols)
@@ -218,7 +223,7 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
         ax.set_title(f"목표 {goal}", fontweight="bold")
         ax.set_xlabel("잔여 빛도우 수 n")
         ax.set_ylabel("슬롯 점수 비율")
-        ax.set_ylim(0, 1.05)
+        ax.set_ylim(y_lo, 1.02)
         ax.set_xlim(left=0)
 
     # 빈 칸 숨기기
@@ -235,15 +240,15 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
                                 linestyle="--", label="Feynman 기준선")
     dashed_handle = plt.Line2D([0], [0], color="#888888", linewidth=1.2,
                                linestyle=":", label="표본 부족 구간")
+    fig.tight_layout(rect=[0, 0.08, 1, 0.97])
     fig.legend(handles=tier_handles + [feynman_handle, dashed_handle],
-               loc="lower center", ncol=4, frameon=False, fontsize=9,
-               bbox_to_anchor=(0.5, -0.02))
-    fig.text(0.5, -0.055,
+               loc="lower center", ncol=7, frameon=False, fontsize=9,
+               bbox_to_anchor=(0.5, 0.03))
+    fig.text(0.5, 0.004,
              "점선 = meets_min_episodes=False (표본 부족, 탐색적 참고용).\n"
              "CI 밴드 = 95% bootstrap. Feynman 기준: t_n = √n / (√n + 1).",
              ha="center", fontsize=7.5, color=TEXT_SEC)
 
-    fig.tight_layout()
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
     print(f"Q2 그래프 저장: {out_path}")
