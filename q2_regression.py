@@ -57,6 +57,79 @@ def _required_columns():
     return required
 
 
+def _extract_events(df, source_file, offset):
+    """한 CSV 프레임에서 슬롯 매칭 이벤트를 벡터화로 추출한다.
+
+    반환: (event DataFrame 리스트, 일반도우 이벤트 수, 무결성 위반 목록)
+    """
+    frames, general, invalid = [], 0, []
+    sw_all = pd.to_numeric(df["bl_remaining_at_switch"], errors="coerce")
+    for slot in range(4):
+        ev = pd.to_numeric(df[f"slot{slot}_match_event"], errors="coerce").fillna(0) == 1
+        if not ev.any():
+            continue
+        sub = df.loc[ev]
+        num = lambda c: pd.to_numeric(sub[c], errors="coerce")
+        action, matched = num(f"slot{slot}_match_action"), num(f"slot{slot}_matched")
+        x, opt = num(f"slot{slot}_match_x"), num(f"slot{slot}_opt_idx")
+        raw, sw = num(f"slot{slot}_match_score"), sw_all.loc[sub.index]
+        rowid = sub.index.to_numpy() + offset
+
+        nonnum = action.isna() | matched.isna() | x.isna() | opt.isna() | raw.isna() | sw.isna()
+        is_general = (~nonnum) & (action == 0)
+        general += int(is_general.sum())
+        checks = [
+            (nonnum, "non-numeric event field"),
+            (~nonnum & ~is_general & ((action < 1) | (action > 4)), "unexpected action"),
+            (~nonnum & ~is_general & (action >= 1) & (action <= 4) & (action != slot + 1),
+             "action does not target slot"),
+            (~nonnum & ~is_general & (action == slot + 1) & (matched != 1), "event row is not matched"),
+            (~nonnum & ~is_general & (action == slot + 1) & ((x < 0) | (sw < 0) | (x > sw)),
+             "invalid x / switch_remaining"),
+            (~nonnum & ~is_general & (action == slot + 1) & ((opt < 0) | (opt >= len(OPTION_WEIGHTS))),
+             "invalid opt_idx"),
+            (~nonnum & ~is_general & (action == slot + 1) & ~np.isfinite(raw.to_numpy(dtype=float)),
+             "non-finite match score"),
+        ]
+        bad = pd.Series(False, index=sub.index)
+        for mask, why in checks:
+            bad |= mask
+            invalid += [(int(r), slot, why) for r in rowid[mask.to_numpy()]]
+        good = ~bad & ~is_general
+        if not good.any():
+            continue
+        g = sub.loc[good]
+        gopt = opt.loc[good].astype(int).to_numpy()
+        max_score = OPTION_WEIGHTS[gopt] * 10.0
+        norm = raw.loc[good].to_numpy(dtype=float) / max_score
+        oor = (norm < -1e-5) | (norm > 1.00001)
+        invalid += [(int(r), slot, f"normalized score out of range={v}")
+                    for r, v in zip(rowid[good.to_numpy()][oor], norm[oor])]
+        keep = ~oor
+        g, gopt, norm, max_score = g.loc[g.index[keep]], gopt[keep], norm[keep], max_score[keep]
+        xs = x.loc[g.index].astype(int).to_numpy()
+        n_rem = sw.loc[g.index].astype(int).to_numpy() - xs
+        ev_df = g[IDENTITY].copy()
+        ev_df["slot"] = slot
+        ev_df["match_action"] = slot + 1
+        ev_df["x_light_spent"] = xs
+        ev_df["n_light_remaining"] = n_rem
+        ev_df["feynman_reference"] = feynman_threshold(n_rem)
+        ev_df["match_step"] = num(f"slot{slot}_match_step").loc[g.index].astype(int).to_numpy()
+        ev_df["decision_step"] = pd.to_numeric(g["decision_step"]).astype(int).to_numpy()
+        ev_df["opt_idx"] = gopt
+        ev_df["slot_value"] = pd.to_numeric(g[f"slot{slot}_value"]).to_numpy(dtype=float)
+        ev_df["slot_tier"] = pd.to_numeric(g[f"slot{slot}_tier"]).astype(int).to_numpy()
+        ev_df["slot_match_score"] = raw.loc[g.index].to_numpy(dtype=float)
+        ev_df["slot_score_max"] = max_score
+        ev_df["slot_score_ratio"] = np.clip(norm, 0.0, 1.0)
+        ev_df["source_row"] = g.index.to_numpy() + offset
+        ev_df["source_file"] = source_file
+        ev_df["difference"] = ev_df["slot_score_ratio"] - ev_df["feynman_reference"]
+        frames.append(ev_df)
+    return frames, general, invalid
+
+
 def load_slot_events(csv_dir):
     files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*_goal_*_merged.csv")))
     if not files:
@@ -68,98 +141,25 @@ def load_slot_events(csv_dir):
             f"또는 {csv_dir}/biscuit_tier_*.csv"
         )
 
-    frames = []
     expected = _required_columns()
+    usecols = sorted(expected)
+    frames, general_events, invalid_light_events, total_rows = [], 0, [], 0
+    # 파일(tier x goal) 단위로 이벤트만 추출한다: 전체 행을 메모리에 모으지 않는다.
     for path in files:
-        frame = pd.read_csv(path)
-        missing = sorted(expected - set(frame.columns))
+        header = pd.read_csv(path, nrows=0).columns
+        missing = sorted(expected - set(header))
         if missing:
             raise ValueError(
                 f"{path}: Q2 슬롯 이벤트 컬럼 누락: {missing}. "
                 "새 86열 엔진으로 CSV를 다시 생성해야 합니다."
             )
-        frames.append(frame)
-
-    df = pd.concat(frames, ignore_index=True)
-    event_rows = []
-    general_events = 0
-    invalid_light_events = []
-
-    for slot in range(4):
-        event_col = f"slot{slot}_match_event"
-        action_col = f"slot{slot}_match_action"
-        x_col = f"slot{slot}_match_x"
-        score_col = f"slot{slot}_match_score"
-        opt_col = f"slot{slot}_opt_idx"
-
-        marked = df[pd.to_numeric(df[event_col], errors="coerce").fillna(0) == 1]
-        for row_index, row in marked.iterrows():
-            try:
-                action = int(row[action_col])
-                matched = int(row[f"slot{slot}_matched"])
-                x = int(row[x_col])
-                opt_idx = int(row[opt_col])
-                raw_score = float(row[score_col])
-                switch_remaining = int(row["bl_remaining_at_switch"])
-            except (TypeError, ValueError, OverflowError):
-                invalid_light_events.append((row_index, slot, "non-numeric event field"))
-                continue
-
-            if action == 0:
-                general_events += 1
-                continue
-            if action < 1 or action > 4:
-                invalid_light_events.append((row_index, slot, f"unexpected action={action}"))
-                continue
-            if action != slot + 1:
-                invalid_light_events.append(
-                    (row_index, slot, f"action={action} does not target slot={slot}")
-                )
-                continue
-            if matched != 1:
-                invalid_light_events.append((row_index, slot, "event row is not matched"))
-                continue
-            if x < 0 or switch_remaining < 0 or x > switch_remaining:
-                invalid_light_events.append(
-                    (row_index, slot, f"invalid x={x}, switch_remaining={switch_remaining}")
-                )
-                continue
-            if opt_idx < 0 or opt_idx >= len(OPTION_WEIGHTS):
-                invalid_light_events.append((row_index, slot, f"invalid opt_idx={opt_idx}"))
-                continue
-            if not np.isfinite(raw_score):
-                invalid_light_events.append((row_index, slot, "non-finite match score"))
-                continue
-
-            max_score = OPTION_WEIGHTS[opt_idx] * 10.0
-            normalized_score = raw_score / max_score
-            if normalized_score < -1e-5 or normalized_score > 1.00001:
-                invalid_light_events.append(
-                    (row_index, slot, f"normalized score out of range={normalized_score}")
-                )
-                continue
-
-            event = {name: row[name] for name in IDENTITY}
-            event.update({
-                "slot": slot,
-                "match_action": action,
-                "x_light_spent": x,
-                "n_light_remaining": switch_remaining - x,
-                "feynman_reference": float(feynman_threshold(switch_remaining - x)),
-                "match_step": int(row[f"slot{slot}_match_step"]),
-                "decision_step": int(row["decision_step"]),
-                "opt_idx": opt_idx,
-                "slot_value": float(row[f"slot{slot}_value"]),
-                "slot_tier": int(row[f"slot{slot}_tier"]),
-                "slot_match_score": raw_score,
-                "slot_score_max": max_score,
-                "slot_score_ratio": float(np.clip(normalized_score, 0.0, 1.0)),
-                "source_row": int(row_index),
-            })
-            event["difference"] = (
-                event["slot_score_ratio"] - event["feynman_reference"]
-            )
-            event_rows.append(event)
+        frame = pd.read_csv(path, usecols=usecols)
+        fr, gen, bad = _extract_events(frame, os.path.basename(path), 0)
+        frames += fr
+        general_events += gen
+        invalid_light_events += [(f"{os.path.basename(path)}:{r}", s, w) for r, s, w in bad]
+        total_rows += len(frame)
+        del frame
 
     if invalid_light_events:
         preview = invalid_light_events[:10]
@@ -168,7 +168,7 @@ def load_slot_events(csv_dir):
             f"통과하지 못했습니다. 처음 항목: {preview}"
         )
 
-    events = pd.DataFrame(event_rows)
+    events = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     if events.empty:
         raise RuntimeError(
             "유효한 빛도우 슬롯 매칭 이벤트가 없습니다. "
@@ -181,7 +181,7 @@ def load_slot_events(csv_dir):
         + events["biscuit_id"].astype(str) + ":"
         + events["rng_seed"].astype(str)
     )
-    print(f"입력 CSV: {len(files)}개 / 원본 행: {len(df):,}")
+    print(f"입력 CSV: {len(files)}개 / 원본 행: {total_rows:,}")
     print(f"일반도우 매칭 이벤트(곡선 제외): {general_events:,}")
     print(f"유효 빛도우 슬롯 이벤트: {len(events):,}")
     print(f"독립 biscuit episode: {events['episode_id'].nunique():,}")
