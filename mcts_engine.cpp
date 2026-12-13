@@ -243,6 +243,10 @@ struct Record {
     float q_stop = -1.0f, q_continue = -1.0f, score = 0.0f;
     uint64_t q_stop_visits = 0, q_continue_visits = 0;
     int q_continue_action = -1;
+    // Per-action search statistics (legal && visited only; otherwise visits=0).
+    std::array<float, 4> q_light{};
+    std::array<int, N_ACTIONS> action_visits{};
+    int legal_mask = 0;
     int matched_count = 0, goal_achieved = 0;
     int bg_spent = 0, bl_spent = 0, decision_step = 0;
     int terminal_reason = 0; // 0=decision, 1=voluntary stop, 2=no legal continuation
@@ -513,8 +517,12 @@ struct MCTSTree {
             for (int a = 0; a < N_ACTIONS; ++a) {
                 if (!is_action_legal(b, bg, bl, goal, a)) continue;
                 const int ci = node.children[a];
+                rec.legal_mask |= (1 << a);
                 if (ci < 0 || nodes[ci].visits == 0) continue;
                 const float q = nodes[ci].value / static_cast<float>(nodes[ci].visits);
+                rec.action_visits[static_cast<size_t>(a)] = nodes[ci].visits;
+                if (a >= ACTION_LIGHT_FIRST && a <= ACTION_LIGHT_LAST)
+                    rec.q_light[static_cast<size_t>(a - ACTION_LIGHT_FIRST)] = q;
                 if (q > best_q) { best_q = q; best_action = a; }
                 if (a == ACTION_STOP) {
                     rec.q_stop = q;
@@ -674,7 +682,8 @@ static const std::string CSV_HEADER =
 "slot0_opt_idx,slot0_value,slot0_tier,slot0_matched,slot0_match_event,slot0_match_action,slot0_match_x,slot0_match_step,slot0_match_score,"
 "slot1_opt_idx,slot1_value,slot1_tier,slot1_matched,slot1_match_event,slot1_match_action,slot1_match_x,slot1_match_step,slot1_match_score,"
 "slot2_opt_idx,slot2_value,slot2_tier,slot2_matched,slot2_match_event,slot2_match_action,slot2_match_x,slot2_match_step,slot2_match_score,"
-"slot3_opt_idx,slot3_value,slot3_tier,slot3_matched,slot3_match_event,slot3_match_action,slot3_match_x,slot3_match_step,slot3_match_score\n";
+"slot3_opt_idx,slot3_value,slot3_tier,slot3_matched,slot3_match_event,slot3_match_action,slot3_match_x,slot3_match_step,slot3_match_score,"
+"q_light_0,q_light_1,q_light_2,q_light_3,visits_general,visits_light_0,visits_light_1,visits_light_2,visits_light_3,visits_stop,legal_mask\n";
 
 static constexpr int EXIT_INTERRUPTED = 75;       // SIGINT/SIGTERM 안전 종료
 
@@ -998,6 +1007,13 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                       << "," << r.slot_match_step[slot]
                       << "," << r.slot_match_score[slot];
                 }
+                for (size_t a = 0; a < 4; ++a) {
+                    f << ",";
+                    if (r.action_visits[a + 1] > 0) f << r.q_light[a];
+                }
+                for (size_t a = 0; a < N_ACTIONS; ++a)
+                    f << "," << r.action_visits[a];
+                f << "," << r.legal_mask;
                 f << "\n";
             }
             f.flush();
