@@ -58,7 +58,7 @@ SPEC: list[tuple[str, str]] = (
     [(c, F32) for c in CONTINUOUS]
     + [("resource_tier", U8), ("goal_id", U8), ("best_action", U8),
        ("biscuit_id", I64), ("state_samples", F32), ("terminal_reason", F32)]
-    + [("progress", F32), ("budget_g", U16), ("budget_l", U16)]
+    + [("progress", F32), ("budget_g", U32), ("budget_l", U32)]
     + [(f"tier_{i}", U8) for i in range(5)]
     + [(f"opt{i}_tier", U8) for i in range(12)]
     + [(f"slot{s}_{k}", t) for s in range(4)
@@ -68,8 +68,8 @@ SPEC: list[tuple[str, str]] = (
     + [(f"slot{s}_{k}", t) for s in range(4)
        for k, t in (("match_event", U8), ("match_action", I8),
                     ("match_step", I16), ("match_score", F32))]
-    + [("matched_count", U8), ("goal_achieved", U8), ("bg_spent", U16),
-       ("bl_spent", U16), ("decision_step", U16), ("matched_at_switch", I8),
+    + [("matched_count", U8), ("goal_achieved", U8), ("bg_spent", U32),
+       ("bl_spent", U32), ("decision_step", U16), ("matched_at_switch", I8),
        ("fixed_slot_mask", U8)]
 )
 SPEC_NAMES = [n for n, _ in SPEC]
@@ -111,7 +111,11 @@ def _int(df: pd.DataFrame, name: str, kind: str, default: float | None = None) -
     arr = _col(df, name, default)
     arr = np.where(np.isfinite(arr), arr, default)
     info = np.iinfo(NP[kind])
-    return np.clip(arr, info.min, info.max).astype(NP[kind])
+    # 조용히 잘리면(예: tier 4 의 budget_g ≈ 10만 > uint16) 학습 입력이 오염되므로 즉시 중단한다.
+    if arr.size and (arr.min() < info.min or arr.max() > info.max):
+        raise SystemExit(f"컬럼 {name}: 값 범위 [{arr.min():.0f}, {arr.max():.0f}] 가 "
+                         f"{NP[kind]} 범위를 벗어납니다. preprocess.SPEC 의 dtype 을 넓히세요.")
+    return arr.astype(NP[kind])
 
 
 def transform(df: pd.DataFrame) -> tuple[dict, dict]:
