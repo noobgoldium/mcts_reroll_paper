@@ -1,32 +1,26 @@
 name: MCTS CSV Merge (Existing Run)
 
+# 생성 워크플로(run_mcts.yml / fixed-slot-mcts.yml)는 청크 아티팩트만 만든다.
+# 병합·커밋은 이 워크플로가 run_id로 나중에, 디스크 여유가 있는 별도 job에서 한다.
+# kind 로 general(run_mcts.yml 결과물)과 fixed(fixed-slot-mcts.yml 결과물)를 둘 다 처리한다.
+
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Source MCTS workflow run ID (the run that contains the chunk artifacts)"
+        description: "청크 아티팩트가 있는 생성 워크플로 run ID"
         required: true
         type: string
-      tier:
-        description: "Resource tier"
+      kind:
+        description: "병합할 데이터 종류"
+        type: choice
+        options: [general, fixed]
         required: true
-        default: "4"
-        type: string
-      goals:
-        description: "Comma-separated goal IDs"
-        required: true
-        default: "0,1,2,3,4,5,6,7,8,9"
-        type: string
-      chunks:
-        description: "Comma-separated chunk IDs"
-        required: true
-        default: "0,1,2,3,4,5,6,7,8,9"
-        type: string
-      chunk_size:
-        description: "Biscuits per chunk"
-        required: true
-        default: "10000"
-        type: string
+        default: general
+      tier: {description: "자원 티어", required: true, default: "4", type: string}
+      goals: {description: "goal id (쉼표 구분)", required: true, default: "0,1,2,3,4,5,6,7,8,9", type: string}
+      chunks: {description: "chunk id (쉼표 구분)", required: true, default: "0,1,2,3,4,5,6,7,8,9", type: string}
+      chunk_size: {description: "chunk 당 biscuit 수", required: true, default: "10000", type: string}
 
 permissions:
   actions: read
@@ -34,63 +28,64 @@ permissions:
 
 jobs:
   merge:
-    name: Download, merge, and commit per-goal CSVs
+    name: Download, merge, and commit (${{ inputs.kind }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 1}
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
 
-      - name: Download artifacts from selected run
+      - name: Download chunk artifacts from source run
         uses: actions/download-artifact@v4
         with:
           run-id: ${{ inputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          pattern: mcts-t${{ inputs.tier }}-g*-c*
+          # general: mcts-t{tier}-g{goal}-c{chunk} / fixed: {policy}-t{tier}-g{goal}-b{batch}
+          pattern: ${{ inputs.kind == 'general' && format('mcts-t{0}-g*-c*', inputs.tier) || format('*-t{0}-g*-b*', inputs.tier) }}
           merge-multiple: true
           path: chunks
 
-      - name: Validate and merge CSV chunks (one file per goal)
-        shell: bash
+      - name: Validate and merge CSV chunks
         run: |
-          python3 merge_mcts_chunks.py \
-            --input-dir chunks \
-            --output-dir merged_v2 \
-            --tier "${{ inputs.tier }}" \
-            --goals "${{ inputs.goals }}" \
-            --chunks "${{ inputs.chunks }}" \
-            --chunk-size "${{ inputs.chunk_size }}"
+          if [ "${{ inputs.kind }}" = "general" ]; then
+            SCRIPT=merge_mcts_chunks.py
+          else
+            SCRIPT=merge_fixed_slot_chunks.py
+          fi
+          python3 "$SCRIPT" \
+            --input-dir chunks --output-dir merged_v2 \
+            --tier "${{ inputs.tier }}" --goals "${{ inputs.goals }}" \
+            --chunks "${{ inputs.chunks }}" --chunk-size "${{ inputs.chunk_size }}"
 
       - name: Configure Git LFS
-        shell: bash
         run: |
           git lfs version
           git lfs install --local
           git lfs track "merged_v2/*.csv"
           git add .gitattributes
 
-      - name: Commit and push merged CSV files
+      - name: Commit and push merged CSVs
         env:
           RUN_ID: ${{ inputs.run_id }}
           TIER: ${{ inputs.tier }}
-        shell: bash
+          KIND: ${{ inputs.kind }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git add merged_v2/*.csv
-
           if git diff --cached --quiet; then
             echo "No merged CSV changes to commit."
             exit 0
           fi
-
-          git commit -m "Add merged MCTS CSVs for tier ${TIER} (run ${RUN_ID})"
+          git commit -m "Add merged ${KIND} MCTS CSVs for tier ${TIER} (run ${RUN_ID})"
           git push origin HEAD:main
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: merged-${{ inputs.kind }}-t${{ inputs.tier }}
+          path: merged_v2/*.csv
+          retention-days: 90
+          if-no-files-found: error
