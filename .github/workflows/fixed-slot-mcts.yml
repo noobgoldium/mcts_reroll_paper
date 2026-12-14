@@ -29,7 +29,7 @@ on:
         default: "500"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   plan:
@@ -156,39 +156,3 @@ jobs:
           path: out/*.csv
           retention-days: 90
           if-no-files-found: ignore
-
-  merge:
-    needs: generate
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: "*-t${{ inputs.tier }}-g*-b*"
-          path: chunks
-          merge-multiple: true
-      - name: Validate and merge all policy groups
-        run: |
-          python3 merge_fixed_slot_chunks.py \
-            --input-dir chunks --output-dir merged_v2 \
-            --tier "${{ inputs.tier }}" --goals "${{ inputs.goals }}" \
-            --chunks "${{ inputs.chunks }}" --chunk-size "${{ inputs.chunk_size }}"
-      - name: Commit merged CSVs to repository
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add merged_v2/*.csv
-          if git diff --cached --quiet; then
-            echo "No merged CSV changes to commit."
-          else
-            git commit -m "Add merged fixed-slot datasets for tier ${{ inputs.tier }}"
-            git push origin HEAD:main
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: initial-match-policy-comparison-t${{ inputs.tier }}
-          path: merged_v2/*.csv
-          retention-days: 90
-          if-no-files-found: error
