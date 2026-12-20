@@ -17,8 +17,8 @@ jobs:
 
       - name: Install git-filter-repo and clean merged folder
         run: |
+          ORIGIN_URL=$(git remote get-url origin)
           pip install git-filter-repo
           git filter-repo --path merged/ --invert-paths --force
-          REPO_URL="https://github.com{GITHUB_REPOSITORY}.git"
-          git remote add origin "$REPO_URL"
+          git remote add origin "$ORIGIN_URL"
           git push --force --all
