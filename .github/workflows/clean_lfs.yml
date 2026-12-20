@@ -1,0 +1,21 @@
+name: Clean LFS History
+
+on:
+  workflow_dispatch:
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository without LFS
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Install git-filter-repo and clean merged folder
+        run: |
+          pip install git-filter-repo
+          git filter-repo --path merged/ --invert-paths --force
+          git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@https://github.com{{ github.repository }}.git
+          git push --force --all
