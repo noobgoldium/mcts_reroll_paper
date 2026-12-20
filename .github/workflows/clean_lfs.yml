@@ -19,5 +19,5 @@ jobs:
         run: |
           pip install git-filter-repo
           git filter-repo --path merged/ --invert-paths --force
-          git remote add origin https://github.com
+          git remote add origin "https://github.com"
           git push --force --all
