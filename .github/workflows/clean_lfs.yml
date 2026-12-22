@@ -9,7 +9,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Mirror clone, strip all LFS pointers and .gitattributes rules, and force push
+      - name: Mirror clone, strip all LFS pointers and .gitattributes, and force push
         env:
           GH_TOKEN: ${{ github.token }}
           GH_HOST: github.com
@@ -19,7 +19,14 @@ jobs:
           git clone --mirror "$CLONE_URL" repo.git
           pip install git-filter-repo
           cd repo.git
-          git filter-repo --path-glob '*.gitattributes' --strip-blobs-with-text <(printf 'version https://github.com') --invert-paths --force
+          git filter-repo \
+            --path-glob '*.gitattributes' \
+            --invert-paths \
+            --blob-callback '
+              if blob.data.startswith(b"version https://github.com"):
+                  blob.skip()
+            ' \
+            --force
           if [ -f filter-repo/lfs-orphan-list ]; then
             echo "=== ORPHANED LFS OIDS ==="
             cat filter-repo/lfs-orphan-list
