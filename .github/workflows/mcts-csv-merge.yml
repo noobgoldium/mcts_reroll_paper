@@ -1,7 +1,9 @@
 name: MCTS CSV Merge (Existing Run)
 
 # 생성 워크플로(run_mcts.yml / fixed-slot-mcts.yml)는 청크 아티팩트만 만든다.
-# 병합·커밋은 이 워크플로가 run_id로 나중에, 디스크 여유가 있는 별도 job에서 한다.
+# 병합은 이 워크플로가 run_id로 나중에, 디스크 여유가 있는 별도 job에서 한다.
+# git LFS(저장소 10GB) 용량이 꽉 차서, 병합 결과는 git에 커밋하지 않고
+# Hugging Face Hub 데이터셋 저장소에 업로드한다. 토큰은 저장소 시크릿 HF_TOKEN.
 # kind 로 general(run_mcts.yml 결과물)과 fixed(fixed-slot-mcts.yml 결과물)를 둘 다 처리한다.
 
 on:
@@ -21,14 +23,19 @@ on:
       goals: {description: "goal id (쉼표 구분)", required: true, default: "0,1,2,3,4,5,6,7,8,9", type: string}
       chunks: {description: "chunk id (쉼표 구분)", required: true, default: "0,1,2,3,4,5,6,7,8,9", type: string}
       chunk_size: {description: "chunk 당 biscuit 수", required: true, default: "10000", type: string}
+      hf_repo_id:
+        description: "업로드할 Hugging Face 데이터셋 repo id (없으면 새로 생성됨)"
+        required: true
+        default: "noobgoldium/mcts-reroll-data"
+        type: string
 
 permissions:
   actions: read
-  contents: write
+  contents: read
 
 jobs:
   merge:
-    name: Download, merge, and commit (${{ inputs.kind }})
+    name: Download, merge, and upload to HF (${{ inputs.kind }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -37,6 +44,9 @@ jobs:
 
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+
+      - name: Install dependencies
+        run: pip install -q huggingface_hub
 
       - name: Download chunk artifacts from source run
         uses: actions/download-artifact@v4
@@ -60,32 +70,39 @@ jobs:
             --tier "${{ inputs.tier }}" --goals "${{ inputs.goals }}" \
             --chunks "${{ inputs.chunks }}" --chunk-size "${{ inputs.chunk_size }}"
 
-      - name: Configure Git LFS
-        run: |
-          git lfs version
-          git lfs install --local
-          git lfs track "merged_v2/*.csv"
-          git add .gitattributes
-
-      - name: Commit and push merged CSVs
+      - name: Upload merged CSVs to Hugging Face Hub
         env:
-          RUN_ID: ${{ inputs.run_id }}
-          TIER: ${{ inputs.tier }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO_ID: ${{ inputs.hf_repo_id }}
           KIND: ${{ inputs.kind }}
+          TIER: ${{ inputs.tier }}
+          RUN_ID: ${{ inputs.run_id }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add merged_v2/*.csv
-          if git diff --cached --quiet; then
-            echo "No merged CSV changes to commit."
-            exit 0
-          fi
-          git commit -m "Add merged ${KIND} MCTS CSVs for tier ${TIER} (run ${RUN_ID})"
-          git push origin HEAD:main
+          cat > upload_to_hf.py <<'PYEOF'
+          import os
+          from pathlib import Path
+          from huggingface_hub import HfApi
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: merged-${{ inputs.kind }}-t${{ inputs.tier }}
-          path: merged_v2/*.csv
-          retention-days: 90
-          if-no-files-found: error
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo_id = os.environ["HF_REPO_ID"]
+          api.create_repo(repo_id=repo_id, repo_type="dataset", exist_ok=True)
+
+          files = sorted(Path("merged_v2").glob("*.csv"))
+          if not files:
+              raise SystemExit("merged_v2/ 에 병합된 CSV가 없습니다.")
+          for f in files:
+              dest = f"merged_v2/{os.environ['KIND']}/{f.name}"
+              print(f"Uploading {f} -> {repo_id}:{dest}")
+              api.upload_file(
+                  path_or_fileobj=str(f),
+                  path_in_repo=dest,
+                  repo_id=repo_id,
+                  repo_type="dataset",
+                  commit_message=(
+                      f"Add merged {os.environ['KIND']} MCTS CSV "
+                      f"(tier {os.environ['TIER']}, run {os.environ['RUN_ID']}): {f.name}"
+                  ),
+              )
+          print(f"Uploaded {len(files)} file(s) to https://huggingface.co/datasets/{repo_id}")
+          PYEOF
+          python3 upload_to_hf.py
