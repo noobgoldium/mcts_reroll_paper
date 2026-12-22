@@ -1,16 +1,22 @@
 name: Train Slot Policy (Staged, parquet_v2)
 
 # 슬롯 인지 정책(--arch slot) 학습. 기존 train-policy.yml / checkpoint 는 건드리지 않는다.
-# 입력: 신규 스키마 CSV(q_light_*, visits_*, legal_mask 포함)가 들어 있는 디렉터리.
+# 입력: Hugging Face 데이터셋 저장소(mcts-csv-merge.yml 이 올린) 의 신규 스키마 CSV.
+#      git LFS 용량이 꽉 차서 더 이상 저장소에는 없다 — 각 stage 시작 시 HF에서 내려받는다.
 # 출력: 별도 artifact 이름(slot-*)과 별도 체크포인트(mcts_policy_slot_*.pt).
 
 on:
   workflow_dispatch:
     inputs:
       csv_dir:
-        description: "신규 스키마 merged CSV 디렉터리 (기존 merged/ 와 분리)"
+        description: "CSV를 내려받아 둘 로컬 디렉터리"
         required: true
         default: "merged_v2"
+        type: string
+      hf_repo_id:
+        description: "merged CSV가 있는 Hugging Face 데이터셋 repo id"
+        required: true
+        default: "Noobgoldium/mcts-reroll-paper"
         type: string
       epochs: {description: "단계별 최대 epoch", required: true, default: "30", type: string}
       batch_size: {description: "배치 크기", required: true, default: "1024", type: string}
@@ -40,14 +46,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {lfs: false, fetch-depth: 1}
-      - name: LFS pull (baseline)
-        run: git lfs pull --include="${{ inputs.csv_dir }}/biscuit_tier_*_goal_*_merged.csv"
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
+          pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
+      - name: Download baseline CSVs from Hugging Face
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+        run: |
+          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+            --pattern "merged_v2/general/biscuit_tier_*_goal_*_merged.csv" \
+            --out-dir "${{ inputs.csv_dir }}"
       - name: Syntax check
         run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py
       - name: Setup dirs
@@ -104,14 +114,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {lfs: false, fetch-depth: 1}
-      - name: LFS pull (fixed_1)
-        run: git lfs pull --include="${{ inputs.csv_dir }}/fixed_1_tier_*_goal_*.csv"
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
+          pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
+      - name: Download fixed_1 CSVs from Hugging Face
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+        run: |
+          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+            --pattern "merged_v2/fixed/fixed_1_tier_*_goal_*.csv" \
+            --out-dir "${{ inputs.csv_dir }}"
       - name: Syntax check
         run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py
       - name: Download previous stage
@@ -180,14 +194,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {lfs: false, fetch-depth: 1}
-      - name: LFS pull (fixed_2)
-        run: git lfs pull --include="${{ inputs.csv_dir }}/fixed_2_tier_*_goal_*.csv"
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
+          pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
+      - name: Download fixed_2 CSVs from Hugging Face
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+        run: |
+          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+            --pattern "merged_v2/fixed/fixed_2_tier_*_goal_*.csv" \
+            --out-dir "${{ inputs.csv_dir }}"
       - name: Syntax check
         run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py
       - name: Download previous stage
