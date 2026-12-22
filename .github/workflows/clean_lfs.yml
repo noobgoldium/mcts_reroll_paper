@@ -1,15 +1,15 @@
-name: Clean LFS History
+name: Purge All LFS Pointers
 
 on:
   workflow_dispatch:
 
 jobs:
-  clean:
+  purge-lfs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Mirror clone, clean merged folder, and force push all refs
+      - name: Mirror clone, strip all LFS pointers and .gitattributes rules, and force push
         env:
           GH_TOKEN: ${{ github.token }}
           GH_HOST: github.com
@@ -19,7 +19,7 @@ jobs:
           git clone --mirror "$CLONE_URL" repo.git
           pip install git-filter-repo
           cd repo.git
-          git filter-repo --path merged/ --invert-paths --force
+          git filter-repo --path-glob '*.gitattributes' --strip-blobs-with-text <(printf 'version https://github.com') --invert-paths --force
           if [ -f filter-repo/lfs-orphan-list ]; then
             echo "=== ORPHANED LFS OIDS ==="
             cat filter-repo/lfs-orphan-list
