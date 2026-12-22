@@ -9,7 +9,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Mirror clone without LFS
+      - name: Mirror clone, clean merged folder, and force push all refs
         env:
           GH_TOKEN: ${{ github.token }}
           GH_HOST: github.com
@@ -17,9 +17,6 @@ jobs:
         run: |
           CLONE_URL="https://x-access-token:${GH_TOKEN}@${GH_HOST}/${REPO}.git"
           git clone --mirror "$CLONE_URL" repo.git
-
-      - name: Clean merged folder and force push all refs
-        run: |
           pip install git-filter-repo
           cd repo.git
           git filter-repo --path merged/ --invert-paths --force
@@ -27,5 +24,6 @@ jobs:
             echo "=== ORPHANED LFS OIDS ==="
             cat filter-repo/lfs-orphan-list
           fi
+          git remote add origin "$CLONE_URL"
           git push --force --all
           git push --force --tags
