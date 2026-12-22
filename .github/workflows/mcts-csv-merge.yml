@@ -26,7 +26,7 @@ on:
       hf_repo_id:
         description: "업로드할 Hugging Face 데이터셋 repo id (없으면 새로 생성됨)"
         required: true
-        default: "noobgoldium/mcts-reroll-data"
+        default: "Noobgoldium/mcts-reroll-paper"
         type: string
 
 permissions:
