@@ -319,6 +319,9 @@ def main():
     parser.add_argument("--chunksize", type=int, default=100_000)
     parser.add_argument("--group", choices=list(GROUPS.keys()),
                         default=None, help="변환할 그룹 1개만 지정 (기본: 전체)")
+    parser.add_argument("--tier", type=int, default=None, metavar="T",
+                        help="자원 티어 1개만 변환 (디스크 보호용 — 생략 시 전체 티어). "
+                             "출력 파일명이 {group}_t{T}.parquet 로 바뀐다.")
     parser.add_argument("--verify", type=int, default=0, metavar="N",
                         help="변환 후 CSV↔Parquet 첫 N행/무작위 N행 일치 검사")
     args = parser.parse_args()
@@ -327,8 +330,14 @@ def main():
 
     total = 0
     for name, pattern in targets.items():
+        if args.tier is not None:
+            assert "tier_*_goal_*" in pattern, f"--tier 미지원 패턴: {pattern}"
+            pattern = pattern.replace("tier_*_goal_*", f"tier_{args.tier}_goal_*")
+            out_name = f"{name}_t{args.tier}.parquet"
+        else:
+            out_name = f"{name}.parquet"
         print(f"\n[{name}] {pattern}")
-        out_path = Path(args.out_dir) / f"{name}.parquet"
+        out_path = Path(args.out_dir) / out_name
         n, _ = convert_group(args.csv_dir, pattern, out_path, args.chunksize)
         if n and args.verify > 0:
             verify_group(args.csv_dir, pattern, out_path, args.verify)

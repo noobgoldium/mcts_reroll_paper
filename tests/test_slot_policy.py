@@ -82,9 +82,9 @@ class SlotPolicyTests(unittest.TestCase):
         cls.tmp = Path(tempfile.mkdtemp())
         cls.pq = cls.tmp / "pq"
         cls.cols = {
-            "baseline": make_parquet(cls.pq / "baseline.parquet", seed=1),
-            "fixed_1": make_parquet(cls.pq / "fixed_1.parquet", n_biscuits=200, seed=2),
-            "fixed_2": make_parquet(cls.pq / "fixed_2.parquet", n_biscuits=200, seed=3),
+            "baseline": make_parquet(cls.pq / "baseline_t0.parquet", seed=1),
+            "fixed_1": make_parquet(cls.pq / "fixed_1_t0.parquet", n_biscuits=200, seed=2),
+            "fixed_2": make_parquet(cls.pq / "fixed_2_t0.parquet", n_biscuits=200, seed=3),
         }
 
     # ---- 모델 불변식 ---------------------------------------------------------
@@ -161,7 +161,7 @@ class SlotPolicyTests(unittest.TestCase):
         self.assertEqual(d3.n, 300)
 
     def test_v1_parquet_is_rejected(self):
-        make_parquet(self.tmp / "v1" / "baseline.parquet", n_biscuits=20, drop=["slot0_opt_idx", "q_light_0"])
+        make_parquet(self.tmp / "v1" / "baseline_t0.parquet", n_biscuits=20, drop=["slot0_opt_idx", "q_light_0"])
         with self.assertRaisesRegex(RuntimeError, "parquet_v2"):
             S.load_slot_dataset(self.tmp / "v1", "baseline", self.tmp / "cache_v1")
 

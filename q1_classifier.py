@@ -61,11 +61,18 @@ ACTIONS = {
 HIDDEN = [256, 128, 64]
 
 # 누적 커리큘럼: 각 단계는 이전 데이터 전체에 새 데이터셋을 추가한다.
+# 티어별로 쪼갠 parquet shard(preprocess.py --tier) 리스트. 디스크 보호를 위해
+# 한 번에 한 티어씩만 받아서 변환하므로, 아직 안 만들어진 티어 shard는
+# 로더에서 건너뛴다 (파일이 전부 다 있어야 하는 게 아님).
+_TIERS = range(5)
+_BASELINE_FILES = [f"baseline_t{t}.parquet" for t in _TIERS]
+_FIXED1_FILES = [f"fixed_1_t{t}.parquet" for t in _TIERS]
+_FIXED2_FILES = [f"fixed_2_t{t}.parquet" for t in _TIERS]
 STAGE_FILES = {
-    "baseline": ["baseline.parquet"],
-    "fixed_1":  ["baseline.parquet", "fixed_1.parquet"],
-    "fixed_2":  ["baseline.parquet", "fixed_1.parquet", "fixed_2.parquet"],
-    "mixed":    ["baseline.parquet", "fixed_1.parquet", "fixed_2.parquet"],
+    "baseline": _BASELINE_FILES,
+    "fixed_1":  _BASELINE_FILES + _FIXED1_FILES,
+    "fixed_2":  _BASELINE_FILES + _FIXED1_FILES + _FIXED2_FILES,
+    "mixed":    _BASELINE_FILES + _FIXED1_FILES + _FIXED2_FILES,
 }
 STAGE_ORDER = ["baseline", "fixed_1", "fixed_2", "mixed"]
 
@@ -90,6 +97,12 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
     files = STAGE_FILES.get(stage)
     if files is None:
         raise ValueError(f"알 수 없는 stage: {stage}. 선택: {list(STAGE_FILES)}")
+    missing = [f for f in files if not (parquet_dir / f).exists()]
+    files = [f for f in files if f not in missing]
+    if missing:
+        print(f"  건너뜀 (아직 없는 티어 shard {len(missing)}개): {missing}", flush=True)
+    if not files:
+        raise FileNotFoundError(f"stage={stage}: 사용 가능한 parquet shard가 없습니다 ({parquet_dir})")
 
     cache_dir.mkdir(parents=True, exist_ok=True)
 

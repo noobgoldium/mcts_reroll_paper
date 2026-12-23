@@ -92,6 +92,12 @@ def load_slot_dataset(parquet_dir: Path, stage: str, cache_dir: Path,
     files = STAGE_FILES.get(stage)
     if files is None:
         raise ValueError(f"알 수 없는 stage: {stage}")
+    missing = [f for f in files if not (parquet_dir / f).exists()]
+    files = [f for f in files if f not in missing]
+    if missing:
+        print(f"  건너뜀 (아직 없는 티어 shard {len(missing)}개): {missing}", flush=True)
+    if not files:
+        raise FileNotFoundError(f"stage={stage}: 사용 가능한 parquet shard가 없습니다 ({parquet_dir})")
     sig = []
     for fname in files:
         p = parquet_dir / fname

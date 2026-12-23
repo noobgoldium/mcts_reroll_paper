@@ -52,18 +52,23 @@ jobs:
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
-      - name: Download baseline CSVs from Hugging Face
+      - name: Syntax check
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
+      - name: Setup dirs
+        run: mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
+      - name: Download + preprocess baseline, one tier at a time (disk-bounded)
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
-          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-            --pattern "merged_v2/general/biscuit_tier_*_goal_*_merged.csv" \
-            --out-dir "${{ inputs.csv_dir }}"
-      - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py
-      - name: Setup dirs
-        run: mkdir -p parquet_v2 training_output
-      - name: Preprocess → baseline.parquet
-        run: python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 --group baseline --verify 1000
+          set -e
+          for T in 0 1 2 3 4; do
+            echo "=== baseline tier $T ==="
+            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v2/general/biscuit_tier_${T}_goal_*_merged.csv" \
+              --out-dir "${{ inputs.csv_dir }}" || { echo "tier $T 없음, 건너뜀"; continue; }
+            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 \
+              --group baseline --tier "$T" --verify 1000
+            rm -f "${{ inputs.csv_dir }}"/biscuit_tier_${T}_goal_*_merged.csv
+          done
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
@@ -120,14 +125,8 @@ jobs:
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
-      - name: Download fixed_1 CSVs from Hugging Face
-        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
-        run: |
-          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-            --pattern "merged_v2/fixed/fixed_1_tier_*_goal_*.csv" \
-            --out-dir "${{ inputs.csv_dir }}"
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
       - name: Download previous stage
         uses: actions/download-artifact@v4
         with:
@@ -135,12 +134,23 @@ jobs:
           path: prev
       - name: Setup files
         run: |
-          mkdir -p parquet_v2 training_output
+          mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
           find prev -name '*.parquet' -exec cp {} parquet_v2/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
-      - name: Preprocess → fixed_1.parquet
-        run: python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 --group fixed_1 --verify 1000
+      - name: Download + preprocess fixed_1, one tier at a time (disk-bounded)
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+        run: |
+          set -e
+          for T in 0 1 2 3 4; do
+            echo "=== fixed_1 tier $T ==="
+            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v2/fixed/fixed_1_tier_${T}_goal_*.csv" \
+              --out-dir "${{ inputs.csv_dir }}" || { echo "tier $T 없음, 건너뜀"; continue; }
+            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 \
+              --group fixed_1 --tier "$T" --verify 1000
+            rm -f "${{ inputs.csv_dir }}"/fixed_1_tier_${T}_goal_*.csv
+          done
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
@@ -200,14 +210,8 @@ jobs:
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
-      - name: Download fixed_2 CSVs from Hugging Face
-        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
-        run: |
-          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-            --pattern "merged_v2/fixed/fixed_2_tier_*_goal_*.csv" \
-            --out-dir "${{ inputs.csv_dir }}"
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
       - name: Download previous stage
         uses: actions/download-artifact@v4
         with:
@@ -215,12 +219,23 @@ jobs:
           path: prev
       - name: Setup files
         run: |
-          mkdir -p parquet_v2 training_output
+          mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
           find prev -name '*.parquet' -exec cp {} parquet_v2/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
-      - name: Preprocess → fixed_2.parquet
-        run: python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 --group fixed_2 --verify 1000
+      - name: Download + preprocess fixed_2, one tier at a time (disk-bounded)
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+        run: |
+          set -e
+          for T in 0 1 2 3 4; do
+            echo "=== fixed_2 tier $T ==="
+            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v2/fixed/fixed_2_tier_${T}_goal_*.csv" \
+              --out-dir "${{ inputs.csv_dir }}" || { echo "tier $T 없음, 건너뜀"; continue; }
+            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 \
+              --group fixed_2 --tier "$T" --verify 1000
+            rm -f "${{ inputs.csv_dir }}"/fixed_2_tier_${T}_goal_*.csv
+          done
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
