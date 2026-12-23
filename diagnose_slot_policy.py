@@ -120,9 +120,9 @@ def main():
     perm_logits_error = float((lop - lo0[:,action_order]).abs().max())
     perm_q_error = float((qp - q0[:,action_order]).abs().max())
 
-    violation = (y > 0) & (y < 5) & ~legal_raw[np.arange(len(y)), y]
+    violation = ~legal_raw[np.arange(len(y)), y]
     # legal mask 0 means unknown and is deliberately not audited as a violation.
-    violation &= (lm != 0)
+    violation &= (lm != 0)  # exclude rows where the legal mask is explicitly unknown
     cand_opt = np.zeros(N_OPT, np.int64); true_opt = np.zeros(N_OPT, np.int64); pred_opt = np.zeros(N_OPT, np.int64)
     cand_tier = np.zeros(N_TIER, np.int64); true_tier = np.zeros(N_TIER, np.int64); pred_tier = np.zeros(N_TIER, np.int64)
     opt_arr=opt.numpy(); tier_arr=tier.numpy(); legal_arr=legal_raw
