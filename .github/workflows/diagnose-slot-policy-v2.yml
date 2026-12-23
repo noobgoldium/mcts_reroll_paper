@@ -56,6 +56,7 @@ jobs:
         run: |
           DATA_DIR="$(dirname "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)")"
           python diagnose_slot_policy_v2.py --parquet-dir "$DATA_DIR" --sample-per-file "${{ inputs.sample_per_file }}" --out diagnostics/slot_policy_semantics_v2.json
+          test -s diagnostics/slot_policy_semantics_v2.json
 
       - name: Upload diagnostic report
         if: always()
@@ -64,4 +65,4 @@ jobs:
           name: slot-policy-semantics-v2-${{ github.run_id }}
           path: diagnostics/slot_policy_semantics_v2.json
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
