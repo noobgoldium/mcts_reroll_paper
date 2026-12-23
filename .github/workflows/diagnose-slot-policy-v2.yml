@@ -1,0 +1,70 @@
+name: Diagnose Slot Policy Semantics v2 (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Parquet 데이터가 생성된 학습 Actions run ID"
+        required: true
+        default: "51214515126"
+        type: string
+      sample_per_file:
+        description: "Parquet 파일별 진단 샘플 행 수"
+        required: true
+        default: "20000"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -q numpy pandas pyarrow
+
+      - name: Download Parquet data artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: slot-stage3-fixed2-${{ inputs.source_run_id }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: bundle/data
+
+      - name: Verify inputs and syntax
+        run: |
+          python -m py_compile diagnose_slot_policy_v2.py
+          find bundle/data -name '*.parquet' -printf '%p %s bytes\\n'
+          test -n "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)"
+
+      - name: Run read-only semantic diagnostics
+        run: |
+          DATA_DIR="$(dirname "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)")"
+          python diagnose_slot_policy_v2.py \\
+            --parquet-dir "$DATA_DIR" \\
+            --sample-per-file "${{ inputs.sample_per_file }}" \\
+            --out diagnostics/slot_policy_semantics_v2.json
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slot-policy-semantics-v2-${{ github.run_id }}
+          path: diagnostics/slot_policy_semantics_v2.json
+          retention-days: 30
+          if-no-files-found: warn
