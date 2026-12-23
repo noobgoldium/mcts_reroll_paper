@@ -97,11 +97,13 @@ def main():
         raise SystemExit("No valid sampled rows")
     df = pd.concat(frames, ignore_index=True)
     xg,opt,tier,snum,legal,y,legal_raw,lm = to_inputs(df,norm)
+    legal_deployed = legal_raw.copy()
+    legal_deployed[lm == 0] = True  # same fallback as the production collator when mask is unknown
     with torch.no_grad():
         logits,q = model(xg,opt,tier,snum)
         # "forced" reproduces the training/evaluation collator; "deployed" uses only CSV legal_mask.
         pred_forced = logits.masked_fill(~legal, -1e4).argmax(1).numpy()
-        pred = logits.masked_fill(~torch.from_numpy(legal_raw), -1e4).argmax(1).numpy()
+        pred = logits.masked_fill(~torch.from_numpy(legal_deployed), -1e4).argmax(1).numpy()
     names = ["GENERAL_REROLL","LIGHT_SLOT_0","LIGHT_SLOT_1","LIGHT_SLOT_2","LIGHT_SLOT_3","STOP"]
     conf = np.zeros((6,6), dtype=np.int64)
     np.add.at(conf,(y,pred),1)
