@@ -1,0 +1,87 @@
+name: Diagnose Slot Policy (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "학습 결과가 생성된 Actions run ID"
+        required: true
+        default: "51214515126"
+        type: string
+      sample_per_file:
+        description: "Parquet 파일별 진단 샘플 행 수"
+        required: true
+        default: "5000"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy pandas pyarrow scikit-learn
+
+      - name: Download training data artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: slot-stage3-fixed2-${{ inputs.source_run_id }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: bundle/data
+
+      - name: Download Mixed checkpoint artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: slot-policy-final-${{ inputs.source_run_id }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: bundle/model
+
+      - name: Verify inputs and syntax
+        run: |
+          python -m py_compile slot_policy.py q1_classifier.py diagnose_slot_policy.py
+          echo "Parquet shards:"
+          find bundle/data -name '*.parquet' -printf '%p %s bytes\n'
+          echo "Mixed checkpoints:"
+          find bundle/model -name '*.pt' -printf '%p %s bytes\n'
+          test -n "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)"
+          test -n "$(find bundle/model -name 'checkpoint_stage_mixed.pt' -print -quit)"
+
+      - name: Run read-only diagnostics
+        run: |
+          DATA_DIR="$(dirname "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)")"
+          CHECKPOINT="$(find bundle/model -name 'checkpoint_stage_mixed.pt' -print -quit)"
+          python diagnose_slot_policy.py \
+            --parquet-dir "$DATA_DIR" \
+            --checkpoint "$CHECKPOINT" \
+            --sample-per-file "${{ inputs.sample_per_file }}" \
+            --out diagnostics/slot_policy_audit.json
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slot-policy-diagnostics-${{ github.run_id }}
+          path: diagnostics/slot_policy_audit.json
+          retention-days: 30
+          if-no-files-found: warn
