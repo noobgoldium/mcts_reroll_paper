@@ -21,11 +21,9 @@ def sample_file(path: Path, limit: int, seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     pieces = []
     pf = pq.ParquetFile(path)
-    batches = list(pf.iter_batches(batch_size=100_000, columns=NEEDED))
-    if not batches:
-        return pd.DataFrame(columns=NEEDED)
-    per_batch = max(1, int(np.ceil(limit / len(batches))))
-    for batch in batches:
+    n_batches = max(1, int(np.ceil(pf.metadata.num_rows / 100_000)))
+    per_batch = max(1, int(np.ceil(limit / n_batches)))
+    for batch in pf.iter_batches(batch_size=100_000, columns=NEEDED):
         df = batch.to_pandas()
         if len(df) > per_batch:
             ix = rng.choice(len(df), per_batch, replace=False)
@@ -101,8 +99,9 @@ def main():
     xg,opt,tier,snum,legal,y,legal_raw,lm = to_inputs(df,norm)
     with torch.no_grad():
         logits,q = model(xg,opt,tier,snum)
-        masked = logits.masked_fill(~legal, -1e4)
-        pred = masked.argmax(1).numpy()
+        # "forced" reproduces the training/evaluation collator; "deployed" uses only CSV legal_mask.
+        pred_forced = logits.masked_fill(~legal, -1e4).argmax(1).numpy()
+        pred = logits.masked_fill(~torch.from_numpy(legal_raw), -1e4).argmax(1).numpy()
     names = ["GENERAL_REROLL","LIGHT_SLOT_0","LIGHT_SLOT_1","LIGHT_SLOT_2","LIGHT_SLOT_3","STOP"]
     conf = np.zeros((6,6), dtype=np.int64)
     np.add.at(conf,(y,pred),1)
@@ -124,9 +123,9 @@ def main():
     violation &= (lm != 0)
     cand_opt = np.zeros(N_OPT, np.int64); true_opt = np.zeros(N_OPT, np.int64); pred_opt = np.zeros(N_OPT, np.int64)
     cand_tier = np.zeros(N_TIER, np.int64); true_tier = np.zeros(N_TIER, np.int64); pred_tier = np.zeros(N_TIER, np.int64)
-    opt_arr=opt.numpy(); tier_arr=tier.numpy(); legal_arr=legal.numpy()
+    opt_arr=opt.numpy(); tier_arr=tier.numpy(); legal_arr=legal_raw
     for s in range(4):
-        can=legal_arr[:,1+s]
+        can=legal_arr[:,1+s] & (lm != 0)
         np.add.at(cand_opt,opt_arr[can,s],1)
         np.add.at(cand_tier,tier_arr[can,s],1)
         mtrue=y==1+s; mpred=pred==1+s
@@ -146,9 +145,11 @@ def main():
                     "best_val_macro_f1":ckpt.get("best_val_macro_f1"),"seed":ckpt.get("seed")},
       "sample":{"total_rows":len(df),"per_file":file_rows},
       "actions":names,
-      "confusion_matrix_true_rows_pred_columns":conf.tolist(),
+      "confusion_matrix_true_rows_pred_columns_deployed_mask":conf.tolist(),
       "true_action_counts":np.bincount(y,minlength=6).tolist(),
-      "pred_action_counts":np.bincount(pred,minlength=6).tolist(),
+      "pred_action_counts_deployed_mask":np.bincount(pred,minlength=6).tolist(),
+      "pred_action_counts_training_eval_label_forced":np.bincount(pred_forced,minlength=6).tolist(),
+      "rows_whose_prediction_changes_when_label_is_forced_legal":int((pred != pred_forced).sum()),
       "legal_mask_audit":{"known_mask_rows":int((lm!=0).sum()),"label_not_legal":int(violation.sum()),
                           "rate_over_known_masks":float(violation.sum()/max((lm!=0).sum(),1))},
       "permutation_test":{"rows":n_perm,"permutation_old_slot_order":perm.tolist(),
