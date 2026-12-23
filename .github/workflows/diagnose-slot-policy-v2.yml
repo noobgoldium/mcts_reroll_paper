@@ -55,10 +55,7 @@ jobs:
       - name: Run read-only semantic diagnostics
         run: |
           DATA_DIR="$(dirname "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)")"
-          python diagnose_slot_policy_v2.py \\
-            --parquet-dir "$DATA_DIR" \\
-            --sample-per-file "${{ inputs.sample_per_file }}" \\
-            --out diagnostics/slot_policy_semantics_v2.json
+          python diagnose_slot_policy_v2.py --parquet-dir "$DATA_DIR" --sample-per-file "${{ inputs.sample_per_file }}" --out diagnostics/slot_policy_semantics_v2.json
 
       - name: Upload diagnostic report
         if: always()
