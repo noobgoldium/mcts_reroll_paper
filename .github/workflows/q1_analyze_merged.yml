@@ -57,9 +57,31 @@ jobs:
             --bootstrap "${{ inputs.bootstrap }}" \
             --seed "${{ inputs.seed }}"
 
-      - name: Plot Q1 results
+      - name: Plot Q1 results (observed matched_at_switch)
         run: |
           python plot_results.py --q1 out/q1_switch_summary.csv --out-dir out
+
+      - name: Download fixed_1/fixed_2 CSVs from Hugging Face
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+        run: |
+          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+            --pattern "merged_v2/fixed/fixed_1_tier_*_goal_*.csv" --out-dir fixed
+          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+            --pattern "merged_v2/fixed/fixed_2_tier_*_goal_*.csv" --out-dir fixed
+
+      - name: Run Q1 fixed-policy (paired) comparison
+        run: |
+          python q1_fixed_policy_analysis.py \
+            --fixed1-dir fixed --fixed2-dir fixed \
+            --output out/q1_switch_summary_fixed.csv \
+            --bootstrap "${{ inputs.bootstrap }}" \
+            --seed "${{ inputs.seed }}"
+
+      - name: Plot Q1 results (forced fixed_1 vs fixed_2)
+        run: |
+          mkdir -p out/fixed
+          python plot_results.py --q1 out/q1_switch_summary_fixed.csv --out-dir out/fixed
+          mv out/fixed/q1_plot.png out/q1_plot_fixed.png
 
       - name: Upload Q1 results
         if: always()
@@ -69,5 +91,7 @@ jobs:
           path: |
             out/q1_switch_summary.csv
             out/q1_plot.png
+            out/q1_switch_summary_fixed.csv
+            out/q1_plot_fixed.png
           retention-days: 90
           if-no-files-found: warn
