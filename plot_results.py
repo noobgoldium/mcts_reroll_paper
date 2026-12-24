@@ -28,7 +28,7 @@ TIER_COLORS = {
     3: "#f2a600",   # yellow
     4: "#ee7fac",   # magenta
 }
-TIER_LABELS = {t: f"티어 {t}" for t in range(5)}
+TIER_LABELS = {t: f"Tier {t}" for t in range(5)}
 
 SURFACE    = "#ffffff"
 GRID_COLOR = "#e7e7e7"
@@ -41,12 +41,13 @@ SWITCH_COLORS = {
     2: "#f47230",   # Q1-B (2개)
 }
 SWITCH_LABELS = {
-    1: "1개 완성 후 전환 (Q1-A)",
-    2: "2개 완성 후 전환 (Q1-B)",
+    1: "Switch after 1 matched (Q1-A)",
+    2: "Switch after 2 matched (Q1-B)",
 }
 
+# 한글 폰트 미설치 환경에서 글자가 깨지는 것을 막기 위해 그래프 텍스트는 전부 영어만 쓴다.
 plt.rcParams.update({
-    "font.family": ["Noto Sans KR", "Malgun Gothic", "AppleGothic", "sans-serif"],
+    "font.family": ["DejaVu Sans", "sans-serif"],
     "axes.facecolor": SURFACE,
     "figure.facecolor": SURFACE,
     "axes.edgecolor": "#c2c2c2",
@@ -82,7 +83,7 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
 
     fig, axes = plt.subplots(nrows, ncols, figsize=(14, 5.5 * nrows),
                              sharey=False, squeeze=False)
-    fig.suptitle("Q1 — 빛도우 전환 시점별 목표 달성률\n(자원 티어 × 목표 스펙)",
+    fig.suptitle("Q1 — Goal achievement rate by light-dough switch timing\n(resource tier × goal spec)",
                  fontsize=13, fontweight="bold", color=TEXT_PRI, y=1.01)
 
     bar_w = 0.35
@@ -129,11 +130,11 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
                             fontsize=5.5, color=TEXT_PRI)
             tops.extend(h + hi for h, hi in zip(heights, hi_errs) if np.isfinite(h))
 
-        ax.set_title(f"목표 {goal}", fontweight="bold")
+        ax.set_title(f"Goal {goal}", fontweight="bold")
         ax.set_xticks(x)
         ax.set_xticklabels([f"T{t}" for t in tiers])
-        ax.set_xlabel("자원 티어")
-        ax.set_ylabel("목표 달성률")
+        ax.set_xlabel("Resource tier")
+        ax.set_ylabel("Goal achievement rate")
         ax.set_ylim(0, min(1.0, max(tops) * 1.18) if tops else 1.0)
         ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(xmax=1, decimals=0))
 
@@ -151,8 +152,8 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
     fig.legend(handles=handles, loc="lower center", ncol=2,
                frameon=False, fontsize=9, bbox_to_anchor=(0.5, 0.03))
     fig.text(0.5, 0.004,
-             "주의: MCTS 관측 경로 기반 비교이며 무작위 배정 인과 실험이 아님. "
-             "막대 위 숫자 = 달성률(%), 에러바 = 95% CI.",
+             "Note: observational comparison from MCTS trajectories, not a randomized causal experiment. "
+             "Numbers above bars = achievement rate (%), error bars = 95% CI.",
              ha="center", fontsize=7.5, color=TEXT_SEC)
 
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
@@ -176,7 +177,7 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
 
     fig, axes = plt.subplots(nrows, ncols, figsize=(14, 5 * nrows),
                              sharey=False, squeeze=False)
-    fig.suptitle("Q2 — 잔여 빛도우 수별 슬롯 매칭 점수 비율 vs Feynman 기준선\n(목표 스펙 × 자원 티어)",
+    fig.suptitle("Q2 — Slot match score ratio by remaining light-dough count vs Feynman baseline\n(goal spec × resource tier)",
                  fontsize=13, fontweight="bold", color=TEXT_PRI, y=1.01)
 
     lows = pd.concat([df["mean_slot_score_ratio"], df["mean_feynman_reference"]]).dropna()
@@ -193,7 +194,7 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
             n_range = np.linspace(all_n.min(), all_n.max(), 200)
             feynman = np.sqrt(np.maximum(n_range, 0)) / (np.sqrt(np.maximum(n_range, 0)) + 1)
             ax.plot(n_range, feynman, color=FEYNMAN_COLOR, linewidth=1.2,
-                    linestyle="--", label="Feynman 기준선", zorder=5)
+                    linestyle="--", label="Feynman baseline", zorder=5)
 
         for tier in tiers:
             t = g[g["resource_tier"] == tier].sort_values("n_light_remaining")
@@ -220,9 +221,9 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
                         color=color, linewidth=1.2, linestyle=":", zorder=3,
                         label=None)
 
-        ax.set_title(f"목표 {goal}", fontweight="bold")
-        ax.set_xlabel("잔여 빛도우 수 n")
-        ax.set_ylabel("슬롯 점수 비율")
+        ax.set_title(f"Goal {goal}", fontweight="bold")
+        ax.set_xlabel("Remaining light-dough count n")
+        ax.set_ylabel("Slot score ratio")
         ax.set_ylim(y_lo, 1.02)
         ax.set_xlim(left=0)
 
@@ -237,16 +238,16 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
         for t in tiers
     ]
     feynman_handle = plt.Line2D([0], [0], color=FEYNMAN_COLOR, linewidth=1.5,
-                                linestyle="--", label="Feynman 기준선")
+                                linestyle="--", label="Feynman baseline")
     dashed_handle = plt.Line2D([0], [0], color="#888888", linewidth=1.2,
-                               linestyle=":", label="표본 부족 구간")
+                               linestyle=":", label="Insufficient-sample region")
     fig.tight_layout(rect=[0, 0.08, 1, 0.97])
     fig.legend(handles=tier_handles + [feynman_handle, dashed_handle],
                loc="lower center", ncol=7, frameon=False, fontsize=9,
                bbox_to_anchor=(0.5, 0.03))
     fig.text(0.5, 0.004,
-             "점선 = meets_min_episodes=False (표본 부족, 탐색적 참고용).\n"
-             "CI 밴드 = 95% bootstrap. Feynman 기준: t_n = √n / (√n + 1).",
+             "Dotted = meets_min_episodes=False (insufficient samples, exploratory only).\n"
+             "CI band = 95% bootstrap. Feynman baseline: t_n = sqrt(n) / (sqrt(n) + 1).",
              ha="center", fontsize=7.5, color=TEXT_SEC)
 
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
