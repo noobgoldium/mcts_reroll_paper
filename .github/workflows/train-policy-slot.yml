@@ -147,7 +147,7 @@ jobs:
       - name: Setup files
         run: |
           mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
-          find prev -name '*.parquet' -exec cp {} parquet_v2/ \;
+          find prev -path '*/parquet_v2/*.parquet' -exec cp {} parquet_v2/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
       - name: Download + preprocess fixed_1, one tier at a time (disk-bounded)
@@ -244,7 +244,7 @@ jobs:
       - name: Setup files
         run: |
           mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
-          find prev -name '*.parquet' -exec cp {} parquet_v2/ \;
+          find prev -path '*/parquet_v2/*.parquet' -exec cp {} parquet_v2/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
       - name: Download + preprocess fixed_2, one tier at a time (disk-bounded)
@@ -341,7 +341,7 @@ jobs:
       - name: Setup files
         run: |
           mkdir -p parquet_v2 training_output
-          find prev -name '*.parquet' -exec cp {} parquet_v2/ \;
+          find prev -path '*/parquet_v2/*.parquet' -exec cp {} parquet_v2/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
       - name: Download resume checkpoint
