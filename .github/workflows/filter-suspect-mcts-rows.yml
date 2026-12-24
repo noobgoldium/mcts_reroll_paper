@@ -1,0 +1,71 @@
+name: Filter Suspect MCTS Rows (Parquet, non-destructive)
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Run ID containing slot-stage3-fixed2 artifact"
+        required: true
+        default: "51214515126"
+        type: string
+      artifact_name:
+        description: "Input artifact name (blank = slot-stage3-fixed2-<source_run_id>)"
+        required: false
+        default: ""
+        type: string
+      batch_size:
+        description: "Parquet streaming batch size"
+        required: true
+        default: "65536"
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  filter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -q numpy pyarrow
+      - name: Resolve input artifact
+        id: input
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          ARTIFACT_INPUT: ${{ inputs.artifact_name }}
+        run: |
+          if [ -n "$ARTIFACT_INPUT" ]; then
+            echo "name=$ARTIFACT_INPUT" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=slot-stage3-fixed2-$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download original Parquet artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.input.outputs.name }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: input
+      - name: Syntax check and filter
+        run: |
+          set -euo pipefail
+          python -m py_compile filter_suspect_mcts_rows.py
+          python filter_suspect_mcts_rows.py --input-dir input --output-dir filtered --batch-size "${{ inputs.batch_size }}"
+          test -s filtered/filter_report.json
+          test -d filtered/clean
+          test -d filtered/suspect
+      - name: Upload partitioned data and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcts-filtered-parquet-${{ github.run_id }}
+          path: filtered/
+          retention-days: 30
+          if-no-files-found: error
