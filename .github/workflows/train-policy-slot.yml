@@ -53,7 +53,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py filter_suspect_mcts_rows.py
       - name: Setup dirs
         run: mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
       - name: Download + preprocess baseline, one tier at a time (disk-bounded)
@@ -69,6 +69,36 @@ jobs:
               --group baseline --tier "$T" --verify 1000
             rm -f "${{ inputs.csv_dir }}"/biscuit_tier_${T}_goal_*_merged.csv
           done
+      - name: Filter suspect rows before baseline training
+        run: |
+          set -euo pipefail
+          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_baseline
+          test -n "$(find filter_baseline/clean -maxdepth 1 -name '*.parquet' -print -quit)"
+          mkdir -p quarantine_baseline
+          cp filter_baseline/suspect/*.parquet quarantine_baseline/ 2>/dev/null || true
+          rm -f parquet_v2/*.parquet
+          cp filter_baseline/clean/*.parquet parquet_v2/
+          echo "Baseline training input filtered; suspect rows quarantined."
+      - name: Filter suspect rows before fixed_1 training
+        run: |
+          set -euo pipefail
+          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed1
+          test -n "$(find filter_fixed1/clean -maxdepth 1 -name '*.parquet' -print -quit)"
+          mkdir -p quarantine_fixed1
+          cp filter_fixed1/suspect/*.parquet quarantine_fixed1/ 2>/dev/null || true
+          rm -f parquet_v2/*.parquet
+          cp filter_fixed1/clean/*.parquet parquet_v2/
+          echo "Fixed_1 training input filtered; suspect rows quarantined."
+      - name: Filter suspect rows before fixed_2 training
+        run: |
+          set -euo pipefail
+          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed2
+          test -n "$(find filter_fixed2/clean -maxdepth 1 -name '*.parquet' -print -quit)"
+          mkdir -p quarantine_fixed2
+          cp filter_fixed2/suspect/*.parquet quarantine_fixed2/ 2>/dev/null || true
+          rm -f parquet_v2/*.parquet
+          cp filter_fixed2/clean/*.parquet parquet_v2/
+          echo "Fixed_2 training input filtered; suspect rows quarantined."
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
@@ -105,6 +135,8 @@ jobs:
           name: slot-stage1-baseline-${{ github.run_id }}
           path: |
             parquet_v2/*.parquet
+            quarantine_baseline/*.parquet
+            filter_baseline/filter_report.json
             training_output/checkpoint_stage_*.pt
             training_output/metrics_*.json
             training_output/history_*.csv
@@ -190,6 +222,8 @@ jobs:
           name: slot-stage2-fixed1-${{ github.run_id }}
           path: |
             parquet_v2/*.parquet
+            quarantine_fixed1/*.parquet
+            filter_fixed1/filter_report.json
             training_output/checkpoint_stage_*.pt
             training_output/metrics_*.json
             training_output/history_*.csv
@@ -275,6 +309,8 @@ jobs:
           name: slot-stage3-fixed2-${{ github.run_id }}
           path: |
             parquet_v2/*.parquet
+            quarantine_fixed2/*.parquet
+            filter_fixed2/filter_report.json
             training_output/checkpoint_stage_*.pt
             training_output/metrics_*.json
             training_output/history_*.csv
