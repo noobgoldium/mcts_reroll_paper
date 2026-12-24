@@ -79,26 +79,6 @@ jobs:
           rm -f parquet_v2/*.parquet
           cp filter_baseline/clean/*.parquet parquet_v2/
           echo "Baseline training input filtered; suspect rows quarantined."
-      - name: Filter suspect rows before fixed_1 training
-        run: |
-          set -euo pipefail
-          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed1
-          test -n "$(find filter_fixed1/clean -maxdepth 1 -name '*.parquet' -print -quit)"
-          mkdir -p quarantine_fixed1
-          cp filter_fixed1/suspect/*.parquet quarantine_fixed1/ 2>/dev/null || true
-          rm -f parquet_v2/*.parquet
-          cp filter_fixed1/clean/*.parquet parquet_v2/
-          echo "Fixed_1 training input filtered; suspect rows quarantined."
-      - name: Filter suspect rows before fixed_2 training
-        run: |
-          set -euo pipefail
-          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed2
-          test -n "$(find filter_fixed2/clean -maxdepth 1 -name '*.parquet' -print -quit)"
-          mkdir -p quarantine_fixed2
-          cp filter_fixed2/suspect/*.parquet quarantine_fixed2/ 2>/dev/null || true
-          rm -f parquet_v2/*.parquet
-          cp filter_fixed2/clean/*.parquet parquet_v2/
-          echo "Fixed_2 training input filtered; suspect rows quarantined."
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
@@ -183,6 +163,16 @@ jobs:
               --group fixed_1 --tier "$T" --verify 1000
             rm -f "${{ inputs.csv_dir }}"/fixed_1_tier_${T}_goal_*.csv
           done
+      - name: Filter suspect rows before fixed_1 training
+        run: |
+          set -euo pipefail
+          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed1
+          test -n "$(find filter_fixed1/clean -maxdepth 1 -name '*.parquet' -print -quit)"
+          mkdir -p quarantine_fixed1
+          cp filter_fixed1/suspect/*.parquet quarantine_fixed1/ 2>/dev/null || true
+          rm -f parquet_v2/*.parquet
+          cp filter_fixed1/clean/*.parquet parquet_v2/
+          echo "Fixed_1 training input filtered; suspect rows quarantined."
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
@@ -270,6 +260,16 @@ jobs:
               --group fixed_2 --tier "$T" --verify 1000
             rm -f "${{ inputs.csv_dir }}"/fixed_2_tier_${T}_goal_*.csv
           done
+      - name: Filter suspect rows before fixed_2 training
+        run: |
+          set -euo pipefail
+          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed2
+          test -n "$(find filter_fixed2/clean -maxdepth 1 -name '*.parquet' -print -quit)"
+          mkdir -p quarantine_fixed2
+          cp filter_fixed2/suspect/*.parquet quarantine_fixed2/ 2>/dev/null || true
+          rm -f parquet_v2/*.parquet
+          cp filter_fixed2/clean/*.parquet parquet_v2/
+          echo "Fixed_2 training input filtered; suspect rows quarantined."
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
