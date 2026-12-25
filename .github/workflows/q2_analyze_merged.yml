@@ -54,17 +54,17 @@ jobs:
           for T in 0 1 2 3 4; do
             echo "=== tier $T ==="
             if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/general/biscuit_tier_${T}_goal_*_merged.csv" \
+              --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" \
               --out-dir merged; then
               echo "general tier $T 다운로드 완료"
             else
               echo "general tier $T 없음; fixed 소스만으로도 분석을 시도"
             fi
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
+              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
               || echo "fixed_1 tier $T 없음"
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
+              --pattern "merged_v3/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
               || echo "fixed_2 tier $T 없음"
 
             if compgen -G "merged/*.csv" > /dev/null || compgen -G "fixed/*.csv" > /dev/null; then
