@@ -54,7 +54,7 @@ def _read_pairs(paths: list[str]) -> pd.DataFrame:
         raise FileNotFoundError("No Q1 paired CSV files found")
     frames = []
     initial_fields = [
-        "initial_seed", "initial_matched", "bg_initial", "bl_initial",
+        "initial_seed", "initial_matched", "bg_initial", "bl_initial", "initial_score",
         *[
             name
             for slot in range(4)
