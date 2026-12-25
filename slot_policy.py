@@ -87,7 +87,7 @@ def _valid_mask(df: pd.DataFrame) -> np.ndarray:
 
 def load_slot_dataset(parquet_dir: Path, stage: str, cache_dir: Path,
                       sample_per_file: int | None = None, seed: int = 42) -> SlotData:
-    """parquet_v2 → 컬럼 묶음 memmap (F float32, B uint8, V uint16). 원본/샘플 설정이 같으면 재사용."""
+    """parquet_v3 → 컬럼 묶음 memmap (F float32, B uint8, V uint16). 원본/샘플 설정이 같으면 재사용."""
     import pyarrow.parquet as pq
 
     files = STAGE_FILES.get(stage)
