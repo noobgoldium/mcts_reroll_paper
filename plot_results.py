@@ -82,9 +82,9 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
     nrows = (n_goals + ncols - 1) // ncols
 
     fig, axes = plt.subplots(nrows, ncols, figsize=(14, 5.5 * nrows),
-                             sharey=False, squeeze=False)
+                             sharey=False, squeeze=False, constrained_layout=True)
     fig.suptitle("Q1 — Goal achievement rate by light-dough switch timing\n(resource tier × goal spec)",
-                 fontsize=13, fontweight="bold", color=TEXT_PRI, y=1.01)
+                 fontsize=13, fontweight="bold", color=TEXT_PRI)
 
     bar_w = 0.35
     x = np.arange(len(tiers))
@@ -148,10 +148,9 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
         mpatches.Patch(color=SWITCH_COLORS[1], label=SWITCH_LABELS[1]),
         mpatches.Patch(color=SWITCH_COLORS[2], label=SWITCH_LABELS[2]),
     ]
-    fig.tight_layout(rect=[0, 0.07, 1, 0.97])
     fig.legend(handles=handles, loc="lower center", ncol=2,
-               frameon=False, fontsize=9, bbox_to_anchor=(0.5, 0.03))
-    fig.text(0.5, 0.004,
+               frameon=False, fontsize=9, bbox_to_anchor=(0.5, -0.02))
+    fig.text(0.5, -0.045,
              "Note: observational comparison from MCTS trajectories, not a randomized causal experiment. "
              "Numbers above bars = achievement rate (%), error bars = 95% CI.",
              ha="center", fontsize=7.5, color=TEXT_SEC)
@@ -176,9 +175,9 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
     nrows = (n_goals + ncols - 1) // ncols
 
     fig, axes = plt.subplots(nrows, ncols, figsize=(14, 5 * nrows),
-                             sharey=False, squeeze=False)
+                             sharey=False, squeeze=False, constrained_layout=True)
     fig.suptitle("Q2 — Slot match score ratio by remaining light-dough count vs Feynman baseline\n(goal spec × resource tier)",
-                 fontsize=13, fontweight="bold", color=TEXT_PRI, y=1.01)
+                 fontsize=13, fontweight="bold", color=TEXT_PRI)
 
     lows = pd.concat([df["mean_slot_score_ratio"], df["mean_feynman_reference"]]).dropna()
     y_lo = float(max(0.0, np.floor((lows.min() - 0.05) * 10) / 10)) if len(lows) else 0.0
@@ -241,11 +240,10 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
                                 linestyle="--", label="Feynman baseline")
     dashed_handle = plt.Line2D([0], [0], color="#888888", linewidth=1.2,
                                linestyle=":", label="Insufficient-sample region")
-    fig.tight_layout(rect=[0, 0.08, 1, 0.97])
     fig.legend(handles=tier_handles + [feynman_handle, dashed_handle],
                loc="lower center", ncol=7, frameon=False, fontsize=9,
-               bbox_to_anchor=(0.5, 0.03))
-    fig.text(0.5, 0.004,
+               bbox_to_anchor=(0.5, -0.03))
+    fig.text(0.5, -0.07,
              "Dotted = meets_min_episodes=False (insufficient samples, exploratory only).\n"
              "CI band = 95% bootstrap. Feynman baseline: t_n = sqrt(n) / (sqrt(n) + 1).",
              ha="center", fontsize=7.5, color=TEXT_SEC)
