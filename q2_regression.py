@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from analysis_io import write_analysis_csv
+from analysis_io import write_analysis_csv, write_event_csv
 
 SEED = 42
 OPTION_WEIGHTS = np.asarray([1, 1, 1, 5, 1, 5, 5, 1, 1, 1, 5, 5], dtype=float)
@@ -292,7 +292,10 @@ def main():
     prefix = args.output_prefix
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
 
-    events.to_csv(f"{prefix}_slot_events.csv", index=False)
+    write_event_csv(
+        events, f"{prefix}_slot_events.csv",
+        sort_by=["source", "episode_id", "decision_step", "slot"],
+    )
 
     # 전체 슬롯 통합 곡선과 슬롯별 곡선을 함께 생성한다.
     spent_all = summarize_curve(
