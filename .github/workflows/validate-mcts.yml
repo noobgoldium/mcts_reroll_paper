@@ -27,13 +27,40 @@ jobs:
           .venv/bin/pip install --upgrade pip
           .venv/bin/pip install numpy pandas scikit-learn pyyaml
 
-      - name: Compile C++26 engine
+      - name: Compile C++26 engines
         run: |
           g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_engine.cpp -o mcts_engine
+          g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
 
       - name: Run small simulation
         run: |
           mkdir -p out
+          ./mcts_fixed_slots --tier 0 --goal 0 --n_starts 2 --n_sim 100 --id_start 0 --id_end 1 --seed 123456 --fixed_slots 1 --allow_general 1 --out out/fixed1_smoke.csv
+          ./mcts_fixed_slots --tier 0 --goal 0 --n_starts 2 --n_sim 100 --id_start 0 --id_end 1 --seed 123456 --fixed_slots 2 --allow_general 0 --out out/fixed2_smoke.csv
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+
+          for path in (Path("out/fixed1_smoke.csv"), Path("out/fixed2_smoke.csv")):
+              with path.open(newline="", encoding="utf-8") as handle:
+                  rows = list(csv.DictReader(handle))
+              assert rows, f"{path}: no rows"
+              required = {"matched_count", "best_action", "legal_mask", "light_session_active"}
+              assert required.issubset(rows[0]), f"{path}: missing session columns"
+              for row in rows:
+                  matched = int(row["matched_count"])
+                  action = int(row["best_action"])
+                  mask = int(row["legal_mask"])
+                  active = int(row["light_session_active"])
+                  assert active in (0, 1)
+                  if matched == 0:
+                      assert (mask & 0b11110) == 0, f"{path}: light dough legal with zero matches"
+                  if matched >= 2 or active:
+                      assert (mask & 1) == 0, f"{path}: general dough legal in light session"
+                  if action == 0:
+                      assert matched < 2 and active == 0, f"{path}: illegal general action selected"
+              print(f"validated session constraints: {path} ({len(rows)} rows)")
+          PY
           ./mcts_engine --tier 0 --goal 0 --n_starts 2 --n_sim 100 --id_start 0 --id_end 1 --seed 123456 --out out/smoke.csv
           ./mcts_engine --tier 0 --goal 0 --n_starts 2 --n_sim 100 --id_start 0 --id_end 1 --seed 123456 --out out/smoke_repeat.csv
           cmp out/smoke.csv out/smoke_repeat.csv
