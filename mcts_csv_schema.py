@@ -168,11 +168,23 @@ def validate_q1_compare_row(row: dict, path: Path, line_no: int) -> None:
         raise ValueError(f"{path}:{line_no}: resource_tier outside 0..4")
 
 
+def _sha256_file(path: Path, chunk_bytes: int = 8 * 1024 * 1024) -> str:
+    """Hash a large merged CSV with bounded memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_bytes)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def build_manifest(kind: str, files: list[Path], tier: int, run_id: str) -> dict:
     header = expected_header(kind)
     entries = []
     for path in sorted(files):
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest = _sha256_file(path)
         entries.append({"file": path.name, "bytes": path.stat().st_size, "sha256": digest})
     return {
         "dataset_layout": "merged_v3",
