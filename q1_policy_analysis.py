@@ -118,7 +118,7 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
     summary_rows = []
     paired_rows = []
     for (tier, goal), group in pairs.groupby(["resource_tier", "goal_id"], sort=True):
-        for group_name, suffix in (("switch_1", "a"), ("switch_2", "b")):
+        for group_name, suffix in (("q1_a", "a"), ("q1_b", "b")):
             success = group[f"success_{suffix}"].to_numpy(dtype=float)
             bg = group[f"bg_spent_{suffix}"].to_numpy(dtype=float)
             bl = group[f"bl_spent_{suffix}"].to_numpy(dtype=float)
