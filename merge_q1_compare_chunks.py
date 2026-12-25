@@ -76,7 +76,7 @@ def merge_one(src: Path, dst: Path, tier: int, goal: int, chunks: list[int],
                             f"{path}: biscuit_id={biscuit_id} lacks an exact Q1-A/Q1-B pair"
                         )
                     a, b = pair["Q1-A"], pair["Q1-B"]
-                    for field in ("initial_seed", "initial_matched", "bg_initial", "bl_initial", *INITIAL_COLUMNS):
+                    for field in ("initial_seed", "initial_matched", "bg_initial", "bl_initial", "initial_score", *INITIAL_COLUMNS):
                         if a[field] != b[field]:
                             raise SystemExit(
                                 f"{path}: paired initial state mismatch for biscuit_id={biscuit_id}, field={field}"
