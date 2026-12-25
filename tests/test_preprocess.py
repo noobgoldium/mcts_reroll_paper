@@ -72,7 +72,7 @@ def _write_raw(path: Path, kind: str, rows: int = 6):
         writer = csv.DictWriter(handle, fieldnames=header)
         writer.writeheader()
         for biscuit_id in range(rows):
-            writer.writerow(_raw_row(kind, biscuit_id % 5, biscuit_id % 10, biscuit_id))
+            writer.writerow(_raw_row(kind, 0, 0, biscuit_id))
 
 
 class MergedV3PreprocessTests(unittest.TestCase):
