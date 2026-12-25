@@ -1,12 +1,12 @@
-name: Diagnose Slot Policy (read-only)
+name: Diagnose Slot Policy v3 (read-only)
 
 on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: "학습 결과가 생성된 Actions run ID"
+        description: "merged_v3 기반 v3 Parquet 학습 결과의 Actions run ID"
         required: true
-        default: "51214515126"
+        default: ""
         type: string
       sample_per_file:
         description: "Parquet 파일별 진단 샘플 행 수"
