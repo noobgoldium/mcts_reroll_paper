@@ -34,8 +34,8 @@ def main() -> None:
     )
     ap.add_argument("--out-dir", required=True, help="local output directory (files are flattened)")
     ap.add_argument("--repo-type", default="dataset")
-    ap.add_argument("--skip-row-validation", action="store_true",
-                    help="validate header only (default validates all rows)")
+    ap.add_argument("--validate-rows", action="store_true",
+                    help="also validate every row; upload workflow already performs full row validation")
     args = ap.parse_args()
 
     if not args.pattern.startswith("merged_v3/"):
@@ -65,7 +65,7 @@ def main() -> None:
             filename=repo_path, token=token,
         )
         validate_csv_file(
-            local_cache_path, kind, check_rows=not args.skip_row_validation
+            local_cache_path, kind, check_rows=args.validate_rows
         )
         dest = out_dir / Path(repo_path).name
         if dest.exists():
