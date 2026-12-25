@@ -57,6 +57,7 @@ def merge_one(src: Path, dst: Path, tier: int, goal: int, chunks: list[int],
         goal=goal,
         chunk_size=chunk_size,
         expected_header=expected_header,
+        schema_kind="fixed",
         validator=FixedSlotValidator(policy),
     )
 

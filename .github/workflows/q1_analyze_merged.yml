@@ -1,4 +1,4 @@
-name: Q1 Analysis (Merged LFS Data)
+name: Q1 Analysis (merged_v3)
 
 on:
   workflow_dispatch:
@@ -48,22 +48,24 @@ jobs:
           mkdir -p merged fixed out/tiers
           for T in 0 1 2 3 4; do
             echo "=== tier $T ==="
-            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/general/biscuit_tier_${T}_goal_*_merged.csv" \
-              --out-dir merged || { echo "general tier $T 없음, 건너뜀"; continue; }
+            if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" \
+              --out-dir merged; then
+              python q1_matched_at_switch_analysis.py \
+                --csv-dir merged \
+                --output "out/tiers/q1_switch_summary_t${T}.csv" \
+                --bootstrap "${{ inputs.bootstrap }}" \
+                --seed "${{ inputs.seed }}"
+              rm -f merged/biscuit_tier_${T}_goal_*_merged.csv
+            else
+              echo "general tier $T 없음, 관측 Q1은 건너뛰고 fixed 코호트는 계속 분석"
+            fi
 
-            python q1_matched_at_switch_analysis.py \
-              --csv-dir merged \
-              --output "out/tiers/q1_switch_summary_t${T}.csv" \
-              --bootstrap "${{ inputs.bootstrap }}" \
-              --seed "${{ inputs.seed }}"
-            rm -f merged/biscuit_tier_${T}_goal_*_merged.csv
-
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
+              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
               || echo "fixed_1 tier $T 없음"
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
+              --pattern "merged_v3/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
               || echo "fixed_2 tier $T 없음"
             if compgen -G "fixed/fixed_*_tier_${T}_goal_*.csv" > /dev/null; then
               python q1_fixed_policy_analysis.py \
@@ -73,6 +75,17 @@ jobs:
                 --seed "${{ inputs.seed }}"
             fi
             rm -f fixed/fixed_*_tier_${T}_goal_*.csv
+
+            if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v3/q1_compare/q1_policy_tier_${T}_goal_*_merged.csv" \
+              --out-dir q1_compare; then
+              python q1_policy_analysis.py --csv-dir q1_compare \
+                --output-prefix "out/tiers/q1_paired_t${T}" \
+                --bootstrap "${{ inputs.bootstrap }}" --seed "${{ inputs.seed }}"
+              rm -f q1_compare/q1_policy_tier_${T}_goal_*_merged.csv
+            else
+              echo "q1_compare tier $T 없음, 건너뜀"
+            fi
           done
 
       - name: Combine per-tier summaries
@@ -80,20 +93,39 @@ jobs:
           python - <<'PYEOF'
           import glob
           import pandas as pd
+          from analysis_io import write_analysis_csv
 
           def combine(pattern, out_path):
               files = sorted(glob.glob(pattern))
               if not files:
                   print(f"없음: {pattern}")
                   return
-              pd.concat([pd.read_csv(f) for f in files], ignore_index=True).to_csv(out_path, index=False)
+              frame = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+              write_analysis_csv(
+                  frame, out_path, "q1",
+                  sort_by=["goal_id", "resource_tier", "comparison_group"],
+              )
               print(f"{out_path}: {len(files)}개 tier 결합")
 
           combine("out/tiers/q1_switch_summary_t*.csv", "out/q1_switch_summary.csv")
           combine("out/tiers/q1_switch_summary_fixed_t*.csv", "out/q1_switch_summary_fixed.csv")
+
+          paired_files = sorted(glob.glob("out/tiers/q1_paired_t*_summary.csv"))
+          if paired_files:
+              frame = pd.concat([pd.read_csv(f) for f in paired_files], ignore_index=True)
+              write_analysis_csv(
+                  frame, "out/q1_paired_summary.csv", "q1",
+                  sort_by=["goal_id", "resource_tier", "comparison_group"],
+              )
+          diff_files = sorted(glob.glob("out/tiers/q1_paired_t*_paired_difference.csv"))
+          if diff_files:
+              pd.concat([pd.read_csv(f) for f in diff_files], ignore_index=True).to_csv(
+                  "out/q1_paired_difference.csv", index=False
+              )
           PYEOF
 
       - name: Plot Q1 results (observed matched_at_switch)
+        if: hashFiles('out/q1_switch_summary.csv') != ''
         run: |
           python plot_results.py --q1 out/q1_switch_summary.csv --out-dir out
 
@@ -103,6 +135,13 @@ jobs:
           mkdir -p out/fixed
           python plot_results.py --q1 out/q1_switch_summary_fixed.csv --out-dir out/fixed
           mv out/fixed/q1_plot.png out/q1_plot_fixed.png
+
+      - name: Plot paired Q1-A/Q1-B results
+        if: hashFiles('out/q1_paired_summary.csv') != ''
+        run: |
+          mkdir -p out/q1_paired
+          python plot_results.py --q1 out/q1_paired_summary.csv --out-dir out/q1_paired
+          mv out/q1_paired/q1_plot.png out/q1_plot_paired.png
 
       - name: Upload Q1 results
         if: always()
@@ -114,5 +153,8 @@ jobs:
             out/q1_plot.png
             out/q1_switch_summary_fixed.csv
             out/q1_plot_fixed.png
+            out/q1_paired_summary.csv
+            out/q1_paired_difference.csv
+            out/q1_plot_paired.png
           retention-days: 90
           if-no-files-found: warn

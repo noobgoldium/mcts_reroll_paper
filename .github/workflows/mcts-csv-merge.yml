@@ -1,4 +1,4 @@
-name: MCTS CSV Merge (Existing Run)
+name: MCTS CSV Merge → merged_v3 (Existing Run)
 
 # 생성 워크플로(run_mcts.yml / fixed-slot-mcts.yml)는 청크 아티팩트만 만든다.
 # 병합은 이 워크플로가 run_id로 나중에, 디스크 여유가 있는 별도 job에서 한다.
@@ -16,7 +16,7 @@ on:
       kind:
         description: "병합할 데이터 종류"
         type: choice
-        options: [general, fixed]
+        options: [general, fixed, q1_compare]
         required: true
         default: general
       tier: {description: "자원 티어", required: true, default: "4", type: string}
@@ -53,24 +53,26 @@ jobs:
         with:
           run-id: ${{ inputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          # general: mcts-t{tier}-g{goal}-c{chunk} / fixed: {policy}-t{tier}-g{goal}-b{batch}
-          pattern: ${{ inputs.kind == 'general' && format('mcts-t{0}-g*-c*', inputs.tier) || format('*-t{0}-g*-b*', inputs.tier) }}
+          # general/q1_compare: <experiment>-t{tier}-g{goal}-c{chunk}; fixed: <policy>-t{tier}-g{goal}-b{batch}
+          pattern: ${{ inputs.kind == 'general' && format('mcts-t{0}-g*-c*', inputs.tier) || (inputs.kind == 'q1_compare' && format('q1_compare-t{0}-g*-c*', inputs.tier)) || format('*-t{0}-g*-b*', inputs.tier) }}
           merge-multiple: true
           path: chunks
 
       - name: Validate and merge CSV chunks
         run: |
-          if [ "${{ inputs.kind }}" = "general" ]; then
-            SCRIPT=merge_mcts_chunks.py
-          else
-            SCRIPT=merge_fixed_slot_chunks.py
-          fi
+          case "${{ inputs.kind }}" in
+            general) SCRIPT=merge_mcts_chunks.py ;;
+            fixed) SCRIPT=merge_fixed_slot_chunks.py ;;
+            q1_compare) SCRIPT=merge_q1_compare_chunks.py ;;
+            *) echo "Unsupported kind"; exit 2 ;;
+          esac
+          mkdir -p merged_v3
           python3 "$SCRIPT" \
-            --input-dir chunks --output-dir merged_v2 \
+            --input-dir chunks --output-dir merged_v3 \
             --tier "${{ inputs.tier }}" --goals "${{ inputs.goals }}" \
             --chunks "${{ inputs.chunks }}" --chunk-size "${{ inputs.chunk_size }}"
 
-      - name: Upload merged CSVs to Hugging Face Hub
+      - name: Upload validated merged_v3 CSVs to Hugging Face Hub
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO_ID: ${{ inputs.hf_repo_id }}
@@ -78,31 +80,10 @@ jobs:
           TIER: ${{ inputs.tier }}
           RUN_ID: ${{ inputs.run_id }}
         run: |
-          cat > upload_to_hf.py <<'PYEOF'
-          import os
-          from pathlib import Path
-          from huggingface_hub import HfApi
-
-          api = HfApi(token=os.environ["HF_TOKEN"])
-          repo_id = os.environ["HF_REPO_ID"]
-          api.create_repo(repo_id=repo_id, repo_type="dataset", exist_ok=True)
-
-          files = sorted(Path("merged_v2").glob("*.csv"))
-          if not files:
-              raise SystemExit("merged_v2/ 에 병합된 CSV가 없습니다.")
-          for f in files:
-              dest = f"merged_v2/{os.environ['KIND']}/{f.name}"
-              print(f"Uploading {f} -> {repo_id}:{dest}")
-              api.upload_file(
-                  path_or_fileobj=str(f),
-                  path_in_repo=dest,
-                  repo_id=repo_id,
-                  repo_type="dataset",
-                  commit_message=(
-                      f"Add merged {os.environ['KIND']} MCTS CSV "
-                      f"(tier {os.environ['TIER']}, run {os.environ['RUN_ID']}): {f.name}"
-                  ),
-              )
-          print(f"Uploaded {len(files)} file(s) to https://huggingface.co/datasets/{repo_id}")
-          PYEOF
-          python3 upload_to_hf.py
+          python3 -m py_compile mcts_csv_schema.py upload_merged_to_hf.py
+          python3 upload_merged_to_hf.py \
+            --input-dir merged_v3 \
+            --repo-id "$HF_REPO_ID" \
+            --kind "$KIND" \
+            --tier "$TIER" \
+            --run-id "$RUN_ID"

@@ -31,6 +31,7 @@ def merge_goal(
         goal=goal,
         chunk_size=chunk_size,
         expected_header=expected_header,
+        schema_kind="general",
     )
 
 

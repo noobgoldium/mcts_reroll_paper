@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Shared, versioned CSV contract for Q1/Q2 summaries and plotting.
+
+Schema v2 keeps experiment identity explicit. Legacy summaries are accepted only
+through the documented compatibility adapters in the readers below.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+import pandas as pd
+
+SCHEMA_VERSION = 2
+Q1_REQUIRED = {
+    "goal_id", "resource_tier", "comparison_group", "biscuit_count",
+    "success_rate", "success_ci95_low", "success_ci95_high",
+}
+Q2_REQUIRED = {
+    "goal_id", "resource_tier", "source", "n_light_remaining",
+    "episodes", "events", "mean_slot_score_ratio", "score_ci95_low",
+    "score_ci95_high", "mean_feynman_reference", "meets_min_episodes",
+}
+Q2_EVENT_REQUIRED = {
+    "source", "episode_id", "resource_tier", "goal_id", "biscuit_id",
+    "slot", "x_light_spent", "n_light_remaining", "slot_score_ratio",
+    "feynman_reference",
+}
+
+
+def feynman_threshold(n):
+    n = np.asarray(n, dtype=np.float64)
+    root = np.sqrt(np.maximum(n, 0.0))
+    return root / (root + 1.0)
+
+
+def _require_columns(df: pd.DataFrame, required: set[str], kind: str, path: str) -> None:
+    missing = sorted(required - set(df.columns))
+    if missing:
+        raise ValueError(f"{path}: {kind} CSV schema columns missing: {missing}")
+
+
+def _numeric(df: pd.DataFrame, columns: Iterable[str], path: str) -> None:
+    for column in columns:
+        if column in df.columns:
+            converted = pd.to_numeric(df[column], errors="coerce")
+            bad = df[column].notna() & converted.isna()
+            if bad.any():
+                raise ValueError(f"{path}: non-numeric values in {column}: {int(bad.sum())}")
+            df[column] = converted
+
+
+def _validate_integer_domain(df: pd.DataFrame, column: str, low: int, high: int, path: str) -> None:
+    values = df[column].to_numpy(dtype=float)
+    if not np.isfinite(values).all() or not np.equal(values, np.floor(values)).all():
+        raise ValueError(f"{path}: {column} must contain finite integers")
+    if ((values < low) | (values > high)).any():
+        raise ValueError(f"{path}: {column} must be in [{low}, {high}]")
+
+
+def read_q1_summary(path: str | Path) -> pd.DataFrame:
+    """Read Q1 summary; adapt v1 matched_at_switch labels to v2 comparison_group."""
+    path = str(path)
+    df = pd.read_csv(path)
+    if "schema_version" in df.columns:
+        versions = pd.to_numeric(df["schema_version"], errors="coerce").dropna().unique()
+        if len(versions) and any(int(v) > SCHEMA_VERSION or int(v) < 1 for v in versions):
+            raise ValueError(f"{path}: unsupported Q1 schema_version={versions.tolist()}")
+    if "comparison_group" not in df.columns:
+        if "matched_at_switch" not in df.columns:
+            raise ValueError(f"{path}: Q1 needs comparison_group (or legacy matched_at_switch)")
+        mas = pd.to_numeric(df["matched_at_switch"], errors="coerce")
+        df["comparison_group"] = mas.map({1: "switch_1", 2: "switch_2"})
+        df = df[df["comparison_group"].notna()].copy()
+    _require_columns(df, Q1_REQUIRED, "Q1", path)
+    numeric = [
+        "goal_id", "resource_tier", "biscuit_count", "success_rate",
+        "success_ci95_low", "success_ci95_high",
+        "bg_spent_mean", "bg_spent_ci95_low", "bg_spent_ci95_high",
+        "bl_spent_mean", "bl_spent_ci95_low", "bl_spent_ci95_high", "score_mean",
+    ]
+    _numeric(df, numeric, path)
+    _validate_integer_domain(df, "goal_id", 0, 9, path)
+    _validate_integer_domain(df, "resource_tier", 0, 4, path)
+    if (df["biscuit_count"] < 0).any():
+        raise ValueError(f"{path}: biscuit_count cannot be negative")
+    for column in ("success_rate", "success_ci95_low", "success_ci95_high"):
+        vals = df[column].dropna()
+        if ((vals < -1e-9) | (vals > 1.0 + 1e-9)).any():
+            raise ValueError(f"{path}: {column} must be within [0, 1]")
+    ci = df[["success_ci95_low", "success_rate", "success_ci95_high"]]
+    valid = ci.notna().all(axis=1)
+    if (ci.loc[valid, "success_ci95_low"] > ci.loc[valid, "success_rate"]).any() or (
+        ci.loc[valid, "success_rate"] > ci.loc[valid, "success_ci95_high"]
+    ).any():
+        raise ValueError(f"{path}: Q1 success CI bounds must satisfy low <= rate <= high")
+    keys = ["goal_id", "resource_tier", "comparison_group"]
+    if df.duplicated(keys).any():
+        sample = df.loc[df.duplicated(keys, keep=False), keys].head(5).to_dict("records")
+        raise ValueError(f"{path}: duplicate Q1 summary keys {keys}: {sample}")
+    return df.sort_values(keys).reset_index(drop=True)
+
+
+def _parse_bool(series: pd.Series, path: str, column: str) -> pd.Series:
+    if pd.api.types.is_bool_dtype(series):
+        return series.astype(bool)
+    values = series.astype(str).str.strip().str.lower()
+    mapped = values.map({"true": True, "false": False, "1": True, "0": False})
+    if mapped.isna().any():
+        raise ValueError(f"{path}: {column} must contain true/false values")
+    return mapped.astype(bool)
+
+
+def read_q2_summary(path: str | Path) -> pd.DataFrame:
+    """Read Q2 curve summary and preserve source identity.
+
+    Legacy files without source are tagged combined_legacy; they cannot be
+    mistaken for a pure general/fixed experiment.
+    """
+    path = str(path)
+    df = pd.read_csv(path)
+    if "schema_version" in df.columns:
+        versions = pd.to_numeric(df["schema_version"], errors="coerce").dropna().unique()
+        if len(versions) and any(int(v) > SCHEMA_VERSION or int(v) < 1 for v in versions):
+            raise ValueError(f"{path}: unsupported Q2 schema_version={versions.tolist()}")
+    if "source" not in df.columns:
+        df["source"] = "combined_legacy"
+    _require_columns(df, Q2_REQUIRED, "Q2", path)
+    numeric = [
+        "goal_id", "resource_tier", "n_light_remaining", "episodes", "events",
+        "mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
+        "mean_feynman_reference", "mean_difference_score_minus_feynman",
+        "difference_ci95_low", "difference_ci95_high",
+    ]
+    _numeric(df, numeric, path)
+    _validate_integer_domain(df, "goal_id", 0, 9, path)
+    _validate_integer_domain(df, "resource_tier", 0, 4, path)
+    if not np.isfinite(df["n_light_remaining"]).all() or (df["n_light_remaining"] < 0).any():
+        raise ValueError(f"{path}: n_light_remaining must be finite and non-negative")
+    for column in ("episodes", "events"):
+        if (df[column] < 0).any():
+            raise ValueError(f"{path}: {column} cannot be negative")
+    for column in ("mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
+                   "mean_feynman_reference"):
+        vals = df[column].dropna()
+        if ((vals < -1e-6) | (vals > 1.0 + 1e-6)).any():
+            raise ValueError(f"{path}: {column} must be within [0, 1]")
+    df["meets_min_episodes"] = _parse_bool(df["meets_min_episodes"], path, "meets_min_episodes")
+    if "x_light_spent" not in df.columns:
+        expected = feynman_threshold(df["n_light_remaining"].to_numpy(dtype=float))
+        actual = df["mean_feynman_reference"].to_numpy(dtype=float)
+        if not np.allclose(actual, expected, rtol=1e-6, atol=1e-6, equal_nan=False):
+            raise ValueError(f"{path}: mean_feynman_reference does not match sqrt(n)/(sqrt(n)+1)")
+    keys = ["source", "goal_id", "resource_tier", "n_light_remaining"]
+    if "x_light_spent" in df.columns:
+        keys.append("x_light_spent")
+    if "slot" in df.columns:
+        keys.insert(1, "slot")
+    if df.duplicated(keys).any():
+        sample = df.loc[df.duplicated(keys, keep=False), keys].head(5).to_dict("records")
+        raise ValueError(f"{path}: duplicate Q2 summary keys {keys}: {sample}")
+    return df.sort_values(keys).reset_index(drop=True)
+
+
+def write_analysis_csv(
+    df: pd.DataFrame,
+    path: str | Path,
+    kind: str,
+    sort_by: Iterable[str] | None = None,
+) -> None:
+    """Write a deterministic v2 analysis CSV without pandas index columns."""
+    if kind == "q1":
+        _require_columns(df, Q1_REQUIRED, "Q1 output", str(path))
+    elif kind == "q2":
+        _require_columns(df, Q2_REQUIRED, "Q2 output", str(path))
+    else:
+        raise ValueError(f"unknown analysis kind: {kind}")
+    out = df.copy()
+    out["schema_version"] = SCHEMA_VERSION
+    out = out[["schema_version"] + [column for column in out.columns if column != "schema_version"]]
+    if sort_by:
+        missing = set(sort_by) - set(out.columns)
+        if missing:
+            raise ValueError(f"{path}: sort columns missing: {sorted(missing)}")
+        out = out.sort_values(list(sort_by), kind="stable")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(path, index=False, float_format="%.10g", lineterminator="\n")
+
+
+def write_event_csv(
+    df: pd.DataFrame,
+    path: str | Path,
+    sort_by: Iterable[str] | None = None,
+) -> None:
+    """Write the long-form Q2 event table using the same v2 CSV conventions."""
+    _require_columns(df, Q2_EVENT_REQUIRED, "Q2 event output", str(path))
+    out = df.copy()
+    out["schema_version"] = SCHEMA_VERSION
+    out = out[["schema_version"] + [column for column in out.columns if column != "schema_version"]]
+    if sort_by:
+        missing = set(sort_by) - set(out.columns)
+        if missing:
+            raise ValueError(f"{path}: sort columns missing: {sorted(missing)}")
+        out = out.sort_values(list(sort_by), kind="stable")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(path, index=False, float_format="%.10g", lineterminator="\\n")

@@ -11,6 +11,7 @@ import torch
 
 from slot_policy import SlotPolicyNet, CONT_COLS, N_OPT, N_TIER, N_ACT
 
+PARQUET_SCHEMA_VERSION = b"3"
 SLOT_COLS = [f"slot{s}_{k}" for s in range(4)
              for k in ("opt_idx", "value", "tier", "matched")]
 NEEDED = CONT_COLS + ["resource_tier", "goal_id", "best_action", "state_samples",
@@ -21,6 +22,9 @@ def sample_file(path: Path, limit: int, seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     pieces = []
     pf = pq.ParquetFile(path)
+    metadata = pf.schema_arrow.metadata or {}
+    if metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION or metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION:
+        raise RuntimeError(f"{path} is not merged_v3/parquet_v3")
     n_batches = max(1, int(np.ceil(pf.metadata.num_rows / 100_000)))
     per_batch = max(1, int(np.ceil(limit / n_batches)))
     for batch in pf.iter_batches(batch_size=100_000, columns=NEEDED):
@@ -68,7 +72,7 @@ def to_inputs(df: pd.DataFrame, norm: dict):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--parquet-dir", default="parquet_v2")
+    ap.add_argument("--parquet-dir", default="parquet_v3")
     ap.add_argument("--checkpoint", default="checkpoint_stage_mixed.pt")
     ap.add_argument("--out", default="diagnostics/slot_policy_audit.json")
     ap.add_argument("--sample-per-file", type=int, default=5000)

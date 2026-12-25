@@ -1,0 +1,36 @@
+name: Compile MCTS Session Fix (merged_v3 branch)
+
+on:
+  push:
+    branches:
+      - fix/mcts-light-session-lock
+      - fix/merged-v3-end-to-end-compat
+    paths:
+      - 'mcts_engine.cpp'
+      - 'mcts_fixed_slots.cpp'
+      - '.github/workflows/compile-session-fix.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+
+      - name: Compile main MCTS engine
+        run: |
+          g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_engine.cpp -o mcts_engine
+
+      - name: Compile fixed-slot MCTS engine
+        run: |
+          g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots

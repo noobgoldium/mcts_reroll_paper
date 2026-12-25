@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: "Parquet 데이터가 생성된 학습 Actions run ID"
+        description: "merged_v3 기반 v3 Parquet 데이터가 생성된 학습 Actions run ID"
         required: true
-        default: "51214515126"
+        default: ""
         type: string
       sample_per_file:
         description: "Parquet 파일별 진단 샘플 행 수"
@@ -48,9 +48,10 @@ jobs:
 
       - name: Verify inputs and syntax
         run: |
-          python -m py_compile diagnose_slot_policy_v2.py
+          python -m py_compile diagnose_slot_policy_v2.py validate_parquet_v3.py
           find bundle/data -name '*.parquet' -print
           test -n "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)"
+          python validate_parquet_v3.py bundle/data
 
       - name: Run read-only semantic diagnostics
         run: |

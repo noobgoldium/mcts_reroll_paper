@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+PARQUET_SCHEMA_VERSION = b"3"
 ACTIONS = ["GENERAL_REROLL", "LIGHT_SLOT_0", "LIGHT_SLOT_1",
            "LIGHT_SLOT_2", "LIGHT_SLOT_3", "STOP"]
 QCOLS = ["q_general", "q_light_0", "q_light_1", "q_light_2",
@@ -30,6 +31,9 @@ SLOT_COLS = [f"slot{s}_{k}" for s in range(4)
 def reservoir_sample(path: Path, limit: int, seed: int) -> tuple[pd.DataFrame, int]:
     """Uniform row sample of eligible rows, bounded by limit, without loading shard."""
     pf = pq.ParquetFile(path)
+    metadata = pf.schema_arrow.metadata or {}
+    if metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION or metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION:
+        raise RuntimeError(f"{path} is not merged_v3/parquet_v3")
     names = set(pf.schema_arrow.names)
     missing = [c for c in REQUIRED if c not in names]
     missing_slots = [c for c in SLOT_COLS if c not in names]
@@ -111,7 +115,7 @@ def group_report(df, key):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--parquet-dir", default="parquet_v2")
+    ap.add_argument("--parquet-dir", default="parquet_v3")
     ap.add_argument("--sample-per-file", type=int, default=20000)
     ap.add_argument("--seed", type=int, default=20261224)
     ap.add_argument("--out", default="diagnostics/slot_policy_semantics_v2.json")

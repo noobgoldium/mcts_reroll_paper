@@ -94,8 +94,6 @@ jobs:
       ALLOW_GENERAL: ${{ matrix.allow_general }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
 
       - name: Repair Ubuntu mirrors and install GCC 14
         run: |

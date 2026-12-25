@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""슬롯 인식 정책 모델 (preprocess.py 의 parquet_v2 스키마 전용).
+"""슬롯 인식 정책 모델 (preprocess.py 의 merged_v3/parquet_v3 스키마 전용).
 
 q1_classifier.py --arch slot 으로 호출된다. 기존 MLP 경로(--arch mlp)와 체크포인트/캐시를
 공유하지 않는다 (checkpoint["arch"] == "slot").
@@ -35,6 +35,7 @@ from q1_classifier import (
 )
 
 ARCH = "slot"
+PARQUET_SCHEMA_VERSION = b"3"
 N_ACT = len(ACTIONS)                       # 0=일반, 1..4=빛도우 슬롯0..3, 5=STOP
 CONT_COLS = [
     "state_progress_mean", "state_matched_mean", "state_bg_mean",
@@ -86,7 +87,7 @@ def _valid_mask(df: pd.DataFrame) -> np.ndarray:
 
 def load_slot_dataset(parquet_dir: Path, stage: str, cache_dir: Path,
                       sample_per_file: int | None = None, seed: int = 42) -> SlotData:
-    """parquet_v2 → 컬럼 묶음 memmap (F float32, B uint8, V uint16). 원본/샘플 설정이 같으면 재사용."""
+    """parquet_v3 → 컬럼 묶음 memmap (F float32, B uint8, V uint16). 원본/샘플 설정이 같으면 재사용."""
     import pyarrow.parquet as pq
 
     files = STAGE_FILES.get(stage)
@@ -105,11 +106,20 @@ def load_slot_dataset(parquet_dir: Path, stage: str, cache_dir: Path,
             raise FileNotFoundError(f"Parquet 없음: {p}")
         st = p.stat()
         sig.append([fname, st.st_size, st.st_mtime_ns])
-        missing = set(PARQUET_COLS) - set(pq.ParquetFile(p).schema_arrow.names)
+        parquet_file = pq.ParquetFile(p)
+        metadata = parquet_file.schema_arrow.metadata or {}
+        if (
+            metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION
+            or metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION
+        ):
+            raise RuntimeError(
+                f"{p} is not merged_v3/parquet_v3. Re-run preprocess.py from merged_v3."
+            )
+        missing = set(PARQUET_COLS) - set(parquet_file.schema_arrow.names)
         if missing:
             raise RuntimeError(
-                f"{p} 는 parquet_v2 스키마가 아닙니다 (누락 {sorted(missing)[:5]}...). "
-                "preprocess.py 로 다시 변환하세요.")
+                f"{p} 는 slot policy 필수 컬럼이 누락되었습니다 (누락 {sorted(missing)[:5]}...). "
+                "merged_v3에서 preprocess.py로 다시 변환하세요.")
 
     key = f"slot_{stage}_s{sample_per_file}"
     d = cache_dir / key

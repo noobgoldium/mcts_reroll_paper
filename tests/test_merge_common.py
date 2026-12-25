@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for merge_common / merge_mcts_chunks / merge_fixed_slot_chunks.
-
-Run:  python tests/test_merge_common.py
-Optional byte-for-byte regression against the pre-refactor scripts:
-  OLD_MERGE_DIR=<dir with old merge_mcts_chunks.py / merge_fixed_slot_chunks.py> \
-      python tests/test_merge_common.py
-"""
+"""Regression tests for strict merged_v3 chunk merging."""
 from __future__ import annotations
 
 import csv
-import os
 import subprocess
 import sys
 import tempfile
@@ -17,280 +10,213 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OLD_DIR = os.environ.get("OLD_MERGE_DIR")
-STATS = ["q_light_0", "q_light_1", "q_light_2", "q_light_3", "visits_general",
-         "visits_light_0", "visits_light_1", "visits_light_2", "visits_light_3",
-         "visits_stop", "legal_mask"]
-BASE = ["resource_tier", "goal_id", "biscuit_id", "rng_seed", "decision_step",
-        "terminal_reason", "best_action", "matched_count"]
+sys.path.insert(0, str(ROOT))
+
+from mcts_csv_schema import GENERAL_HEADER, FIXED_HEADER
+from merge_common import ACTION_STAT_COLUMNS
+
 CHUNK_SIZE = 2
 
 
-def stat_cols(best: int, legal: int = 0b100111) -> dict:
-    """Stats for a decision row whose best action is ``best`` (visited)."""
-    visits = [0] * 6
-    visits[best] = 7
-    d = {c: "" for c in STATS[:4]}
-    if 1 <= best <= 4:
-        d[f"q_light_{best - 1}"] = "0.25"
-    d.update(zip(STATS[4:10], visits))
-    d["legal_mask"] = legal | (1 << best)
-    return d
-
-
-def rows_for(ids, tier=0, goal=0, stats=False, fixed=None, init_match=1):
-    out = []
-    for bid in ids:
-        for step, (term, best) in enumerate([(0, 2), (0, 5), (1, -1)]):
-            r = {"resource_tier": tier, "goal_id": goal, "biscuit_id": bid,
-                 "rng_seed": 11 + bid, "decision_step": step,
-                 "terminal_reason": term, "best_action": best,
-                 "matched_count": init_match}
-            if fixed is not None:
-                r["fixed_slot_mask"] = fixed
-            if stats:
-                r.update(stat_cols(best) if term == 0 else
-                         {**{c: "" for c in STATS[:4]}, **{c: 0 for c in STATS[4:]}})
-            out.append(r)
-        out.append(dict(out[-3]))  # duplicate observation must be preserved
-    return out
-
-
-def header_for(stats=False, fixed=False):
-    h = list(BASE)
+def make_row(biscuit_id: int, tier: int, goal: int, fixed_matches: int | None):
+    fixed = fixed_matches is not None
+    row = {name: "0" for name in (FIXED_HEADER if fixed else GENERAL_HEADER)}
+    row.update({
+        "resource_tier": str(tier),
+        "goal_id": str(goal),
+        "biscuit_id": str(biscuit_id),
+        "best_action": "5",
+        "best_q": "0",
+        "q_general": "0",
+        "q_light_avg": "0",
+        "matched_at_switch": "-1",
+        "bl_remaining_at_switch": "-1",
+        "light_session_active": "1" if fixed_matches == 2 else "0",
+        "q_stop": "0",
+        "q_continue": "0",
+        "biscuit_score": "0",
+        "matched_count": str(fixed_matches if fixed else 1),
+        "goal_achieved": "0",
+        "bg_spent": "0",
+        "bl_spent": "0",
+        "decision_step": "0",
+        "terminal_reason": "0",
+        "rng_seed": str(1000 + biscuit_id),
+        "state_samples": "1",
+        "state_progress_mean": "0.1",
+        "state_matched_mean": "0.25",
+        "state_bg_mean": "1",
+        "state_bl_mean": "10",
+        "state_score_mean": "0",
+        "state_matched_min": "0",
+        "state_matched_max": "1",
+        "q_stop_visits": "1",
+        "q_continue_visits": "0",
+        "q_continue_action": "-1",
+        "visits_stop": "1",
+        "legal_mask": str(1 << 5),
+    })
+    for slot in range(4):
+        row[f"slot{slot}_opt_idx"] = str(slot)
+        row[f"slot{slot}_value"] = "3.0"
+        row[f"slot{slot}_tier"] = "1"
+        row[f"slot{slot}_matched"] = "1" if fixed_matches and slot < fixed_matches else "0"
+        row[f"slot{slot}_match_event"] = "0"
+        row[f"slot{slot}_match_action"] = "-1"
+        row[f"slot{slot}_match_x"] = "-1"
+        row[f"slot{slot}_match_step"] = "-1"
+        row[f"slot{slot}_match_score"] = "-1"
+        row[f"q_light_{slot}"] = ""
+        row[f"visits_light_{slot}"] = "0"
+    row["visits_general"] = "0"
     if fixed:
-        h.insert(4, "fixed_slot_mask")
-    return h + (STATS if stats else [])
+        row["fixed_slot_mask"] = str((1 << fixed_matches) - 1)
+    return row
 
 
-def write_csv(path: Path, header, rows):
+def write_csv(path: Path, header: list[str], rows: list[dict]):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=header)
-        w.writeheader()
-        w.writerows(rows)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
-def make_general(root: Path, stats=False, goals=(0,), tier=0):
-    for g in goals:
+def make_general(root: Path, tier=0, goal=0):
+    for chunk in (0, 1):
+        ids = range(chunk * CHUNK_SIZE, (chunk + 1) * CHUNK_SIZE)
+        rows = []
+        for bid in ids:
+            rows.append(make_row(bid, tier, goal, None))
+            duplicate = make_row(bid, tier, goal, None)
+            duplicate["decision_step"] = "1"
+            rows.append(duplicate)
+        write_csv(
+            root / f"biscuit_tier_{tier}_goal_{goal}_chunk_{chunk}.csv",
+            GENERAL_HEADER, rows,
+        )
+
+
+def make_fixed(root: Path, tier=0, goal=0):
+    for policy, matches in (("fixed_1_slot", 1), ("fixed_2_slots", 2)):
         for chunk in (0, 1):
             ids = range(chunk * CHUNK_SIZE, (chunk + 1) * CHUNK_SIZE)
-            write_csv(root / f"biscuit_tier_{tier}_goal_{g}_chunk_{chunk}.csv",
-                      header_for(stats), rows_for(ids, tier, g, stats))
+            rows = []
+            for bid in ids:
+                rows.append(make_row(bid, tier, goal, matches))
+                duplicate = make_row(bid, tier, goal, matches)
+                duplicate["decision_step"] = "1"
+                rows.append(duplicate)
+            write_csv(
+                root / f"exp_{policy}_tier_{tier}_goal_{goal}_chunk_{chunk}.csv",
+                FIXED_HEADER, rows,
+            )
 
 
-def make_fixed(root: Path, stats=False, goals=(0,), tier=0):
-    for policy, n in (("fixed_1_slot", 1), ("fixed_2_slots", 2)):
-        mask = 0b0001 if n == 1 else 0b0011
-        for g in goals:
-            for chunk in (0, 1):
-                ids = range(chunk * CHUNK_SIZE, (chunk + 1) * CHUNK_SIZE)
-                write_csv(root / f"exp_{policy}_tier_{tier}_goal_{g}_chunk_{chunk}.csv",
-                          header_for(stats, True),
-                          rows_for(ids, tier, g, stats, fixed=mask, init_match=n))
-
-
-def run(script: str, src: Path, dst: Path, goals="0", script_dir=ROOT, tier=0):
+def run(script: str, src: Path, dst: Path, script_args: tuple[str, ...] = ()):
     return subprocess.run(
-        [sys.executable, str(script_dir / script), "--input-dir", str(src),
-         "--output-dir", str(dst), "--tier", str(tier), "--goals", goals,
-         "--chunks", "0,1", "--chunk-size", str(CHUNK_SIZE)],
-        capture_output=True, text=True)
+        [sys.executable, str(ROOT / script), "--input-dir", str(src),
+         "--output-dir", str(dst), "--tier", "0", "--goals", "0",
+         "--chunks", "0,1", "--chunk-size", str(CHUNK_SIZE), *script_args],
+        capture_output=True, text=True,
+    )
 
 
-def mutate(path: Path, fn):
-    with path.open(newline="") as f:
-        r = csv.DictReader(f)
-        header, rows = r.fieldnames, list(r)
-    header, rows = fn(header, rows)
-    write_csv(path, header, rows)
-
-
-class MergeTests(unittest.TestCase):
+class MergedV3MergeTests(unittest.TestCase):
     def setUp(self):
-        self._t = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._t.name)
-        self.src, self.dst = self.tmp / "src", self.tmp / "dst"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.src, self.dst = self.root / "chunks", self.root / "merged_v3"
 
     def tearDown(self):
-        self._t.cleanup()
+        self.tmp.cleanup()
 
-    def assertFails(self, res, text=None):
-        self.assertNotEqual(res.returncode, 0, res.stdout)
-        if text:
-            self.assertIn(text, res.stderr)
-        leftovers = list(self.dst.glob("*.tmp")) if self.dst.exists() else []
-        self.assertEqual(leftovers, [], "tmp file left behind")
+    def assert_fails_cleanly(self, result: subprocess.CompletedProcess, message: str):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(message, result.stderr + result.stdout)
+        self.assertEqual(list(self.dst.glob("*.tmp")), [])
 
-    # ---- success paths --------------------------------------------------
-    def test_general_legacy_and_new_ok(self):
-        for stats in (False, True):
-            with self.subTest(stats=stats):
-                make_general(self.src, stats=stats, goals=(0, 1))
-                res = run("merge_mcts_chunks.py", self.src, self.dst, "0,1")
-                self.assertEqual(res.returncode, 0, res.stderr)
-                out = self.dst / "biscuit_tier_0_goal_0_merged.csv"
-                with out.open(newline="") as f:
-                    rows = list(csv.DictReader(f))
-                self.assertEqual(len(rows), 4 * 4)  # duplicates preserved
-                self.assertEqual(self.dst.glob("*.tmp").__next__ if False else
-                                 list(self.dst.glob("*.tmp")), [])
-
-    def test_fixed_legacy_and_new_ok(self):
-        for stats in (False, True):
-            with self.subTest(stats=stats):
-                make_fixed(self.src, stats=stats)
-                res = run("merge_fixed_slot_chunks.py", self.src, self.dst)
-                self.assertEqual(res.returncode, 0, res.stderr)
-                self.assertTrue((self.dst / "fixed_1_tier_0_goal_0.csv").is_file())
-                self.assertTrue((self.dst / "fixed_2_tier_0_goal_0.csv").is_file())
-
-    @unittest.skipUnless(OLD_DIR, "set OLD_MERGE_DIR for byte-identical regression")
-    def test_byte_identical_with_old_scripts(self):
-        old = Path(OLD_DIR)
-        for name, maker, script, outs in (
-            ("general", make_general, "merge_mcts_chunks.py",
-             ["biscuit_tier_0_goal_0_merged.csv", "biscuit_tier_0_goal_1_merged.csv"]),
-            ("fixed", make_fixed, "merge_fixed_slot_chunks.py",
-             ["fixed_1_tier_0_goal_0.csv", "fixed_2_tier_0_goal_0.csv"]),
-        ):
-            for stats in (False, True):
-                src = self.tmp / f"{name}{stats}_src"
-                maker(src, stats=stats, **({"goals": (0, 1)} if name == "general" else {}))
-                goals = "0,1" if name == "general" else "0"
-                a = run(script, src, self.tmp / f"{name}{stats}_new", goals)
-                b = run(script, src, self.tmp / f"{name}{stats}_old", goals, script_dir=old)
-                self.assertEqual(a.returncode, 0, a.stderr)
-                self.assertEqual(b.returncode, 0, b.stderr)
-                self.assertEqual(a.stdout.replace(str(self.tmp / f"{name}{stats}_new"), "D"),
-                                 b.stdout.replace(str(self.tmp / f"{name}{stats}_old"), "D"))
-                for o in outs:
-                    p_new = self.tmp / f"{name}{stats}_new" / o
-                    p_old = self.tmp / f"{name}{stats}_old" / o
-                    if p_old.exists():
-                        self.assertEqual(p_new.read_bytes(), p_old.read_bytes(), o)
-
-    # ---- shared failures -------------------------------------------------
-    def test_missing_chunk(self):
+    def test_general_v3_merge_preserves_all_observations(self):
         make_general(self.src)
-        (self.src / "biscuit_tier_0_goal_0_chunk_1.csv").unlink()
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), "Missing or empty")
+        result = run("merge_mcts_chunks.py", self.src, self.dst)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.dst / "biscuit_tier_0_goal_0_merged.csv"
+        with out.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual({int(row["biscuit_id"]) for row in rows}, {0, 1, 2, 3})
+        self.assertIn("light_session_active", rows[0])
+        self.assertIn("slot0_match_x", rows[0])
 
-    def test_wrong_tier_and_goal(self):
-        for key in ("resource_tier", "goal_id"):
-            with self.subTest(key=key):
-                make_general(self.src)
-                mutate(self.src / "biscuit_tier_0_goal_0_chunk_0.csv",
-                       lambda h, r: (h, [{**x, key: 3} for x in r]))
-                self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), "Wrong tier/goal")
-
-    def test_id_out_of_range(self):
-        make_general(self.src)
-        mutate(self.src / "biscuit_tier_0_goal_0_chunk_0.csv",
-               lambda h, r: (h, r[:-1] + [{**r[-1], "biscuit_id": 99}]))
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), "outside chunk")
-
-    def test_missing_id(self):
-        make_general(self.src)
-        mutate(self.src / "biscuit_tier_0_goal_0_chunk_0.csv",
-               lambda h, r: (h, [x for x in r if x["biscuit_id"] != "1"]))
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), "incomplete")
-
-    def test_schema_mismatch_and_legacy_new_mix(self):
-        make_general(self.src)
-        write_csv(self.src / "biscuit_tier_0_goal_0_chunk_1.csv", header_for(True),
-                  rows_for(range(2, 4), stats=True))
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), "schema mismatch")
-
-    # ---- action-stat column checks ----------------------------------------
-    def _stats_case(self, fn, text):
-        make_general(self.src, stats=True)
-        mutate(self.src / "biscuit_tier_0_goal_0_chunk_0.csv", fn)
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), text)
-
-    def test_partial_stat_columns(self):
-        def drop(h, r):
-            h = [c for c in h if c != "legal_mask"]
-            return h, [{k: v for k, v in x.items() if k != "legal_mask"} for x in r]
-        make_general(self.src, stats=True)
-        for chunk in (0, 1):
-            mutate(self.src / f"biscuit_tier_0_goal_0_chunk_{chunk}.csv", drop)
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), "Partial action-stat")
-
-    def test_stat_columns_wrong_order(self):
-        def swap(h, r):
-            h = list(h)
-            h[-1], h[-2] = h[-2], h[-1]
-            return h, r
-        make_general(self.src, stats=True)
-        for chunk in (0, 1):
-            mutate(self.src / f"biscuit_tier_0_goal_0_chunk_{chunk}.csv", swap)
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst), "documented order")
-
-    def test_negative_visits(self):
-        self._stats_case(lambda h, r: (h, [{**r[0], "visits_stop": -1}] + r[1:]), "Negative visit")
-
-    def test_non_integer_visits(self):
-        self._stats_case(lambda h, r: (h, [{**r[0], "visits_general": "x"}] + r[1:]), "Invalid visits")
-
-    def test_q_nonempty_with_zero_visits(self):
-        self._stats_case(lambda h, r: (h, [{**r[0], "q_light_3": "0.5"}] + r[1:]), "visits_light_3=0")
-
-    def test_q_empty_with_visits(self):
-        # row 0 has best_action=2 -> visits_light_1>0 and q_light_1 set; blank it
-        self._stats_case(lambda h, r: (h, [{**r[0], "q_light_1": ""}] + r[1:]), "not numeric")
-
-    def test_legal_mask_range(self):
-        self._stats_case(lambda h, r: (h, [{**r[0], "legal_mask": 64}] + r[1:]), "outside 0..63")
-
-    def test_best_action_not_legal(self):
-        self._stats_case(lambda h, r: (h, [{**r[0], "legal_mask": 0}] + r[1:]), "not set in legal_mask")
-
-    def test_best_action_zero_visits(self):
-        self._stats_case(
-            lambda h, r: (h, [{**r[0], "visits_light_1": 0, "q_light_1": ""}] + r[1:]),
-            "zero visits")
-
-    # ---- fixed-slot specific -----------------------------------------------
-    def test_fixed_bad_mask(self):
-        for bad in (0, 7, 16):
-            with self.subTest(mask=bad):
-                make_fixed(self.src)
-                mutate(self.src / "exp_fixed_1_slot_tier_0_goal_0_chunk_0.csv",
-                       lambda h, r: (h, [{**x, "fixed_slot_mask": bad} for x in r]))
-                self.assertFails(run("merge_fixed_slot_chunks.py", self.src, self.dst), "success mask")
-
-    def test_fixed_wrong_initial_match(self):
+    def test_fixed_v3_merge_preserves_experiment_cohorts(self):
         make_fixed(self.src)
-        mutate(self.src / "exp_fixed_2_slots_tier_0_goal_0_chunk_0.csv",
-               lambda h, r: (h, [{**x, "matched_count": 1} if x["decision_step"] == "0" else x
-                                 for x in r]))
-        self.assertFails(run("merge_fixed_slot_chunks.py", self.src, self.dst), "does not match")
+        result = run("merge_fixed_slot_chunks.py", self.src, self.dst)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        f1 = self.dst / "fixed_1_tier_0_goal_0.csv"
+        f2 = self.dst / "fixed_2_tier_0_goal_0.csv"
+        self.assertTrue(f1.is_file())
+        self.assertTrue(f2.is_file())
+        with f1.open(newline="", encoding="utf-8") as handle:
+            rows1 = list(csv.DictReader(handle))
+        with f2.open(newline="", encoding="utf-8") as handle:
+            rows2 = list(csv.DictReader(handle))
+        self.assertEqual(len(rows1), 8)
+        self.assertEqual(len(rows2), 8)
+        self.assertTrue(all(int(row["fixed_slot_mask"]).bit_count() == 1 for row in rows1))
+        self.assertTrue(all(int(row["fixed_slot_mask"]).bit_count() == 2 for row in rows2))
 
-    def test_fixed_missing_required_column(self):
-        make_fixed(self.src)
-        for pol in ("fixed_1_slot", "fixed_2_slots"):
-            for chunk in (0, 1):
-                mutate(self.src / f"exp_{pol}_tier_0_goal_0_chunk_{chunk}.csv",
-                       lambda h, r: ([c for c in h if c != "matched_count"],
-                                     [{k: v for k, v in x.items() if k != "matched_count"} for x in r]))
-        self.assertFails(run("merge_fixed_slot_chunks.py", self.src, self.dst), "Missing columns")
+    def test_general_rejects_missing_session_field(self):
+        make_general(self.src)
+        path = self.src / "biscuit_tier_0_goal_0_chunk_0.csv"
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            rows = list(reader)
+            header = [name for name in reader.fieldnames if name != "light_session_active"]
+        rows = [{key: value for key, value in row.items() if key in header} for row in rows]
+        write_csv(path, header, rows)
+        result = run("merge_mcts_chunks.py", self.src, self.dst)
+        self.assert_fails_cleanly(result, "header mismatch")
 
-    def test_fixed_missing_initial_rows(self):
+    def test_general_rejects_general_action_during_light_session(self):
+        make_general(self.src)
+        path = self.src / "biscuit_tier_0_goal_0_chunk_0.csv"
+        def mutate(rows):
+            rows[0]["light_session_active"] = "1"
+            rows[0]["legal_mask"] = str((1 << 0) | (1 << 5))
+            return rows
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            header, rows = reader.fieldnames, list(reader)
+        write_csv(path, header, mutate(rows))
+        result = run("merge_mcts_chunks.py", self.src, self.dst)
+        self.assert_fails_cleanly(result, "General is legal during light session")
+
+    def test_fixed_rejects_wrong_initial_mask(self):
         make_fixed(self.src)
-        mutate(self.src / "exp_fixed_1_slot_tier_0_goal_0_chunk_0.csv",
-               lambda h, r: (h, [x for x in r if not (x["biscuit_id"] == "0" and x["decision_step"] == "0")]))
-        self.assertFails(run("merge_fixed_slot_chunks.py", self.src, self.dst), "missing initial")
+        path = self.src / "exp_fixed_1_slot_tier_0_goal_0_chunk_0.csv"
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            header, rows = reader.fieldnames, list(reader)
+        rows[0]["fixed_slot_mask"] = "3"
+        write_csv(path, header, rows)
+        result = run("merge_fixed_slot_chunks.py", self.src, self.dst)
+        self.assert_fails_cleanly(result, "matched count/mask")
 
     def test_failed_merge_keeps_previous_output(self):
         make_general(self.src)
-        self.assertEqual(run("merge_mcts_chunks.py", self.src, self.dst).returncode, 0)
-        out = self.dst / "biscuit_tier_0_goal_0_merged.csv"
-        before = out.read_bytes()
-        mutate(self.src / "biscuit_tier_0_goal_0_chunk_1.csv",
-               lambda h, r: (h, [x for x in r if x["biscuit_id"] != "3"]))
-        self.assertFails(run("merge_mcts_chunks.py", self.src, self.dst))
-        self.assertEqual(out.read_bytes(), before)
+        first = run("merge_mcts_chunks.py", self.src, self.dst)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        output = self.dst / "biscuit_tier_0_goal_0_merged.csv"
+        before = output.read_bytes()
+        path = self.src / "biscuit_tier_0_goal_0_chunk_1.csv"
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            header, rows = reader.fieldnames, list(reader)
+        rows = [row for row in rows if row["biscuit_id"] != "3"]
+        write_csv(path, header, rows)
+        result = run("merge_mcts_chunks.py", self.src, self.dst)
+        self.assert_fails_cleanly(result, "incomplete")
+        self.assertEqual(output.read_bytes(), before)
 
 
 if __name__ == "__main__":

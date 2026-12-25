@@ -1,4 +1,4 @@
-name: Q2 Analysis (Merged LFS Data)
+name: Q2 Analysis (merged_v3)
 
 on:
   workflow_dispatch:
@@ -53,22 +53,30 @@ jobs:
           mkdir -p merged fixed out/tiers
           for T in 0 1 2 3 4; do
             echo "=== tier $T ==="
+            if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" \
+              --out-dir merged; then
+              echo "general tier $T 다운로드 완료"
+            else
+              echo "general tier $T 없음; fixed 소스만으로도 분석을 시도"
+            fi
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/general/biscuit_tier_${T}_goal_*_merged.csv" \
-              --out-dir merged || { echo "general tier $T 없음, 건너뜀"; continue; }
-            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
+              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
               || echo "fixed_1 tier $T 없음"
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
+              --pattern "merged_v3/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
               || echo "fixed_2 tier $T 없음"
 
-            python q2_regression.py \
-              --csv-dir merged \
-              --fixed-dir fixed \
-              --bootstrap "${{ inputs.bootstrap }}" \
-              --min-episodes-per-point "${{ inputs.min_episodes_per_point }}" \
-              --output-prefix "out/tiers/${{ inputs.output_prefix }}_t${T}"
+            if compgen -G "merged/*.csv" > /dev/null || compgen -G "fixed/*.csv" > /dev/null; then
+              python q2_regression.py \
+                --csv-dir merged \
+                --fixed-dir fixed \
+                --bootstrap "${{ inputs.bootstrap }}" \
+                --min-episodes-per-point "${{ inputs.min_episodes_per_point }}" \
+                --output-prefix "out/tiers/${{ inputs.output_prefix }}_t${T}"
+            else
+              echo "tier $T: 분석할 general/fixed CSV가 없어 건너뜀"
+            fi
 
             rm -f merged/biscuit_tier_${T}_goal_*_merged.csv
             rm -f fixed/fixed_*_tier_${T}_goal_*.csv
@@ -79,6 +87,7 @@ jobs:
           python - <<'PYEOF'
           import glob
           import pandas as pd
+          from analysis_io import write_analysis_csv, write_event_csv
 
           PREFIX = "${{ inputs.output_prefix }}"
 
@@ -87,9 +96,20 @@ jobs:
               if not files:
                   print(f"없음: {suffix}")
                   return
-              pd.concat([pd.read_csv(f) for f in files], ignore_index=True).to_csv(
-                  f"out/{PREFIX}_{suffix}.csv", index=False
-              )
+              frame = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+              out_path = f"out/{PREFIX}_{suffix}.csv"
+              if suffix == "slot_events":
+                  write_event_csv(
+                      frame, out_path,
+                      sort_by=["source", "episode_id", "decision_step", "slot"],
+                  )
+              else:
+                  sort_by = ["source", "goal_id", "resource_tier"]
+                  if "slot" in frame.columns:
+                      sort_by.append("slot")
+                  sort_by.append("x_light_spent" if "x_light_spent" in frame.columns
+                                 else "n_light_remaining")
+                  write_analysis_csv(frame, out_path, "q2", sort_by=sort_by)
               print(f"{suffix}: {len(files)}개 tier 결합")
 
           for suffix in (
@@ -103,6 +123,7 @@ jobs:
           PYEOF
 
       - name: Plot Q2 results
+        if: hashFiles('out/${{ inputs.output_prefix }}_curve_by_remaining.csv') != ''
         run: |
           python plot_results.py \
             --q2 "out/${{ inputs.output_prefix }}_curve_by_remaining.csv" \

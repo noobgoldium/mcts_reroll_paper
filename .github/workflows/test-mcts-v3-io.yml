@@ -1,0 +1,158 @@
+name: Validate merged_v3 end-to-end contracts
+
+on:
+  push:
+    branches:
+      - fix/merged-v3-end-to-end-compat
+    paths:
+      - "mcts_engine.cpp"
+      - "mcts_fixed_slots.cpp"
+      - "mcts_csv_schema.py"
+      - "merge_common.py"
+      - "merge_mcts_chunks.py"
+      - "merge_fixed_slot_chunks.py"
+      - "merge_q1_compare_chunks.py"
+      - "preprocess.py"
+      - "validate_parquet_v3.py"
+      - "q1_classifier.py"
+      - "slot_policy.py"
+      - "q1_policy_analysis.py"
+      - "q1_matched_at_switch_analysis.py"
+      - "q1_fixed_policy_analysis.py"
+      - "q2_regression.py"
+      - "tests/**"
+      - ".github/workflows/test-mcts-v3-io.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "mcts_engine.cpp"
+      - "mcts_fixed_slots.cpp"
+      - "mcts_csv_schema.py"
+      - "merge_common.py"
+      - "merge_mcts_chunks.py"
+      - "merge_fixed_slot_chunks.py"
+      - "merge_q1_compare_chunks.py"
+      - "preprocess.py"
+      - "validate_parquet_v3.py"
+      - "q1_classifier.py"
+      - "slot_policy.py"
+      - "q1_policy_analysis.py"
+      - "q1_matched_at_switch_analysis.py"
+      - "q1_fixed_policy_analysis.py"
+      - "q2_regression.py"
+      - "tests/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpp-python-parquet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pandas pyarrow scikit-learn matplotlib pytest pyyaml
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Validate every GitHub Actions workflow YAML
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          workflows = sorted(Path(".github/workflows").glob("*.yml"))
+          for path in workflows:
+              with path.open(encoding="utf-8") as handle:
+                  yaml.safe_load(handle)
+              print(f"valid workflow YAML: {path}")
+          print(f"validated {len(workflows)} workflow files")
+          PY
+      - name: Compile both C++ engines and Python modules
+        run: |
+          g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_engine.cpp -o mcts_engine
+          g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
+          python -m py_compile mcts_csv_schema.py merge_common.py merge_mcts_chunks.py merge_fixed_slot_chunks.py merge_q1_compare_chunks.py preprocess.py validate_parquet_v3.py q1_classifier.py slot_policy.py q1_policy_analysis.py q1_matched_at_switch_analysis.py q1_fixed_policy_analysis.py q2_regression.py plot_results.py
+      - name: Generate tiny real C++ outputs
+        run: |
+          mkdir -p out/chunks_general out/chunks_fixed out/chunks_q1 out/merged_v3 out/parquet_v3
+          ./mcts_engine --tier 0 --goal 0 --n_starts 3 --n_sim 60 --id_start 0 --id_end 3 --seed 123456 --out out/chunks_general/biscuit_tier_0_goal_0_chunk_0.csv
+          ./mcts_fixed_slots --tier 0 --goal 0 --n_starts 3 --n_sim 60 --id_start 0 --id_end 3 --fixed_slots 1 --allow_general 1 --seed 123456 --out out/chunks_fixed/exp_fixed_1_slot_tier_0_goal_0_chunk_0.csv
+          ./mcts_fixed_slots --tier 0 --goal 0 --n_starts 3 --n_sim 60 --id_start 0 --id_end 3 --fixed_slots 2 --allow_general 0 --seed 123456 --out out/chunks_fixed/exp_fixed_2_slots_tier_0_goal_0_chunk_0.csv
+          ./mcts_engine --tier 0 --goal 0 --n_starts 3 --id_start 0 --id_end 3 --seed 123456 --q1_compare --q1_out out/chunks_q1/q1_policy_tier_0_goal_0_chunk_0.csv
+      - name: Validate C++ headers and row invariants
+        run: |
+          python - <<'PY'
+          from mcts_csv_schema import validate_csv_file
+          paths = [
+              ("out/chunks_general/biscuit_tier_0_goal_0_chunk_0.csv", "general"),
+              ("out/chunks_fixed/exp_fixed_1_slot_tier_0_goal_0_chunk_0.csv", "fixed"),
+              ("out/chunks_fixed/exp_fixed_2_slots_tier_0_goal_0_chunk_0.csv", "fixed"),
+              ("out/chunks_q1/q1_policy_tier_0_goal_0_chunk_0.csv", "q1_compare"),
+          ]
+          for path, kind in paths:
+              header = validate_csv_file(path, kind, check_rows=True)
+              print(f"valid C++ {kind}: {path} ({len(header)} columns)")
+          PY
+      - name: Merge general, fixed, and Q1 compare chunks
+        run: |
+          python merge_mcts_chunks.py --input-dir out/chunks_general --output-dir out/merged_v3 --tier 0 --goals 0 --chunks 0 --chunk-size 3
+          python merge_fixed_slot_chunks.py --input-dir out/chunks_fixed --output-dir out/merged_v3 --tier 0 --goals 0 --chunks 0 --chunk-size 3
+          python merge_q1_compare_chunks.py --input-dir out/chunks_q1 --output-dir out/merged_v3 --tier 0 --goals 0 --chunks 0 --chunk-size 3
+          python - <<'PY'
+          from pathlib import Path
+          from mcts_csv_schema import validate_csv_file
+          for name, kind in (
+              ("biscuit_tier_0_goal_0_merged.csv", "general"),
+              ("fixed_1_tier_0_goal_0.csv", "fixed"),
+              ("fixed_2_tier_0_goal_0.csv", "fixed"),
+              ("q1_policy_tier_0_goal_0_merged.csv", "q1_compare"),
+          ):
+              path = Path("out/merged_v3") / name
+              assert path.is_file(), path
+              validate_csv_file(path, kind, check_rows=True)
+              print("valid merged:", path)
+          PY
+      - name: Convert merged_v3 raw CSVs to Parquet v3
+        run: |
+          python preprocess.py --csv-dir out/merged_v3 --out-dir out/parquet_v3 --group baseline --tier 0 --verify 1
+          python preprocess.py --csv-dir out/merged_v3 --out-dir out/parquet_v3 --group fixed_1 --tier 0 --verify 1
+          python preprocess.py --csv-dir out/merged_v3 --out-dir out/parquet_v3 --group fixed_2 --tier 0 --verify 1
+          python validate_parquet_v3.py out/parquet_v3
+      - name: Verify both neural-network dataset loaders
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from q1_classifier import load_parquet_to_memmap
+          from slot_policy import load_slot_dataset
+
+          parquet = Path("out/parquet_v3")
+          cont, tier, goal, action, bid, n = load_parquet_to_memmap(
+              parquet, "baseline", Path("out/mlp_cache")
+          )
+          assert n > 0 and cont.shape == (n, 5)
+          slot = load_slot_dataset(
+              parquet, "baseline", Path("out/slot_cache"), sample_per_file=None
+          )
+          assert slot.n == n
+          print(f"MLP and slot loaders accepted merged_v3 Parquet v3: {n} rows")
+          PY
+      - name: Verify paired Q1 analysis
+        run: |
+          python q1_policy_analysis.py out/merged_v3/q1_policy_tier_0_goal_0_merged.csv --bootstrap 100 --output-prefix out/q1_smoke
+          test -s out/q1_smoke_summary.csv
+          test -s out/q1_smoke_paired_difference.csv
+      - name: Run regression tests
+        env:
+          PYTHONPATH: .
+        run: |
+          pytest -q tests/test_merge_common.py tests/test_preprocess.py tests/test_q1_q2_analysis_contract.py tests/test_q1_paired_analysis.py

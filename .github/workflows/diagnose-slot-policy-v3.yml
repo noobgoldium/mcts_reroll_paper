@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: "Parquet data artifact source run ID"
+        description: "merged_v3/parquet_v3 data artifact source run ID"
         required: true
-        default: "51214515126"
+        default: ""
         type: string
       sample_per_file:
         description: "Rows sampled per Parquet shard"
@@ -41,8 +41,9 @@ jobs:
           path: bundle/data
       - name: Verify inputs and syntax
         run: |
-          python -m py_compile diagnose_slot_policy_v3.py
+          python -m py_compile diagnose_slot_policy_v3.py validate_parquet_v3.py
           test -n "$(find bundle/data -name 'baseline_t*.parquet' -print -quit)"
+          python validate_parquet_v3.py bundle/data
           find bundle/data -name '*.parquet' -print
       - name: Run read-only search diagnostics
         run: |

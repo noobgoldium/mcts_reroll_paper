@@ -1,4 +1,4 @@
-name: Train Slot Policy (Staged, parquet_v2)
+name: Train Slot Policy (Staged, merged_v3 / parquet_v3)
 
 # 슬롯 인지 정책(--arch slot) 학습. 기존 train-policy.yml / checkpoint 는 건드리지 않는다.
 # 입력: Hugging Face 데이터셋 저장소(mcts-csv-merge.yml 이 올린) 의 신규 스키마 CSV.
@@ -11,7 +11,7 @@ on:
       csv_dir:
         description: "CSV를 내려받아 둘 로컬 디렉터리"
         required: true
-        default: "merged_v2"
+        default: "merged_v3"
         type: string
       hf_repo_id:
         description: "merged CSV가 있는 Hugging Face 데이터셋 repo id"
@@ -53,9 +53,9 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py filter_suspect_mcts_rows.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py filter_suspect_mcts_rows.py
       - name: Setup dirs
-        run: mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
+        run: mkdir -p parquet_v3 training_output "${{ inputs.csv_dir }}"
       - name: Download + preprocess baseline, one tier at a time (disk-bounded)
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
@@ -63,21 +63,22 @@ jobs:
           for T in 0 1 2 3 4; do
             echo "=== baseline tier $T ==="
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/general/biscuit_tier_${T}_goal_*_merged.csv" \
+              --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" \
               --out-dir "${{ inputs.csv_dir }}" || { echo "tier $T 없음, 건너뜀"; continue; }
-            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 \
+            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v3 \
               --group baseline --tier "$T" --verify 1000
             rm -f "${{ inputs.csv_dir }}"/biscuit_tier_${T}_goal_*_merged.csv
           done
       - name: Filter suspect rows before baseline training
         run: |
           set -euo pipefail
-          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_baseline
+          python filter_suspect_mcts_rows.py --input-dir parquet_v3 --output-dir filter_baseline
           test -n "$(find filter_baseline/clean -maxdepth 1 -name '*.parquet' -print -quit)"
           mkdir -p quarantine_baseline
           cp filter_baseline/suspect/*.parquet quarantine_baseline/ 2>/dev/null || true
-          rm -f parquet_v2/*.parquet
-          cp filter_baseline/clean/*.parquet parquet_v2/
+          rm -f parquet_v3/*.parquet
+          cp filter_baseline/clean/*.parquet parquet_v3/
+          python validate_parquet_v3.py parquet_v3
           echo "Baseline training input filtered; suspect rows quarantined."
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
@@ -103,7 +104,7 @@ jobs:
           EXTRA=()
           if [ "${{ inputs.sample_per_file }}" != "0" ]; then EXTRA+=(--sample-per-file "${{ inputs.sample_per_file }}"); fi
           python q1_classifier.py --arch slot \
-            --parquet-dir parquet_v2 --stage baseline \
+            --parquet-dir parquet_v3 --stage baseline \
             "${RESUME_ARGS[@]}" "${EXTRA[@]}" \
             --epochs "${{ inputs.epochs }}" --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" --seed "${{ inputs.seed }}" \
@@ -114,7 +115,7 @@ jobs:
         with:
           name: slot-stage1-baseline-${{ github.run_id }}
           path: |
-            parquet_v2/*.parquet
+            parquet_v3/*.parquet
             quarantine_baseline/*.parquet
             filter_baseline/filter_report.json
             training_output/checkpoint_stage_*.pt
@@ -138,7 +139,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py
       - name: Download previous stage
         uses: actions/download-artifact@v4
         with:
@@ -146,10 +147,11 @@ jobs:
           path: prev
       - name: Setup files
         run: |
-          mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
-          find prev -path '*/parquet_v2/*.parquet' -exec cp {} parquet_v2/ \;
+          mkdir -p parquet_v3 training_output "${{ inputs.csv_dir }}"
+          find prev -path '*/parquet_v3/*.parquet' -exec cp {} parquet_v3/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
+          python validate_parquet_v3.py parquet_v3
       - name: Download + preprocess fixed_1, one tier at a time (disk-bounded)
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
@@ -157,21 +159,22 @@ jobs:
           for T in 0 1 2 3 4; do
             echo "=== fixed_1 tier $T ==="
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_1_tier_${T}_goal_*.csv" \
+              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" \
               --out-dir "${{ inputs.csv_dir }}" || { echo "tier $T 없음, 건너뜀"; continue; }
-            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 \
+            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v3 \
               --group fixed_1 --tier "$T" --verify 1000
             rm -f "${{ inputs.csv_dir }}"/fixed_1_tier_${T}_goal_*.csv
           done
       - name: Filter suspect rows before fixed_1 training
         run: |
           set -euo pipefail
-          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed1
+          python filter_suspect_mcts_rows.py --input-dir parquet_v3 --output-dir filter_fixed1
           test -n "$(find filter_fixed1/clean -maxdepth 1 -name '*.parquet' -print -quit)"
           mkdir -p quarantine_fixed1
           cp filter_fixed1/suspect/*.parquet quarantine_fixed1/ 2>/dev/null || true
-          rm -f parquet_v2/*.parquet
-          cp filter_fixed1/clean/*.parquet parquet_v2/
+          rm -f parquet_v3/*.parquet
+          cp filter_fixed1/clean/*.parquet parquet_v3/
+          python validate_parquet_v3.py parquet_v3
           echo "Fixed_1 training input filtered; suspect rows quarantined."
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
@@ -200,7 +203,7 @@ jobs:
           EXTRA=()
           if [ "${{ inputs.sample_per_file }}" != "0" ]; then EXTRA+=(--sample-per-file "${{ inputs.sample_per_file }}"); fi
           python q1_classifier.py --arch slot \
-            --parquet-dir parquet_v2 --stage fixed_1 \
+            --parquet-dir parquet_v3 --stage fixed_1 \
             "${RESUME_ARGS[@]}" "${EXTRA[@]}" \
             --epochs "${{ inputs.epochs }}" --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" --seed "${{ inputs.seed }}" \
@@ -211,7 +214,7 @@ jobs:
         with:
           name: slot-stage2-fixed1-${{ github.run_id }}
           path: |
-            parquet_v2/*.parquet
+            parquet_v3/*.parquet
             quarantine_fixed1/*.parquet
             filter_fixed1/filter_report.json
             training_output/checkpoint_stage_*.pt
@@ -235,7 +238,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py
       - name: Download previous stage
         uses: actions/download-artifact@v4
         with:
@@ -243,10 +246,11 @@ jobs:
           path: prev
       - name: Setup files
         run: |
-          mkdir -p parquet_v2 training_output "${{ inputs.csv_dir }}"
-          find prev -path '*/parquet_v2/*.parquet' -exec cp {} parquet_v2/ \;
+          mkdir -p parquet_v3 training_output "${{ inputs.csv_dir }}"
+          find prev -path '*/parquet_v3/*.parquet' -exec cp {} parquet_v3/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
+          python validate_parquet_v3.py parquet_v3
       - name: Download + preprocess fixed_2, one tier at a time (disk-bounded)
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
@@ -254,21 +258,22 @@ jobs:
           for T in 0 1 2 3 4; do
             echo "=== fixed_2 tier $T ==="
             python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v2/fixed/fixed_2_tier_${T}_goal_*.csv" \
+              --pattern "merged_v3/fixed/fixed_2_tier_${T}_goal_*.csv" \
               --out-dir "${{ inputs.csv_dir }}" || { echo "tier $T 없음, 건너뜀"; continue; }
-            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v2 \
+            python preprocess.py --csv-dir "${{ inputs.csv_dir }}" --out-dir parquet_v3 \
               --group fixed_2 --tier "$T" --verify 1000
             rm -f "${{ inputs.csv_dir }}"/fixed_2_tier_${T}_goal_*.csv
           done
       - name: Filter suspect rows before fixed_2 training
         run: |
           set -euo pipefail
-          python filter_suspect_mcts_rows.py --input-dir parquet_v2 --output-dir filter_fixed2
+          python filter_suspect_mcts_rows.py --input-dir parquet_v3 --output-dir filter_fixed2
           test -n "$(find filter_fixed2/clean -maxdepth 1 -name '*.parquet' -print -quit)"
           mkdir -p quarantine_fixed2
           cp filter_fixed2/suspect/*.parquet quarantine_fixed2/ 2>/dev/null || true
-          rm -f parquet_v2/*.parquet
-          cp filter_fixed2/clean/*.parquet parquet_v2/
+          rm -f parquet_v3/*.parquet
+          cp filter_fixed2/clean/*.parquet parquet_v3/
+          python validate_parquet_v3.py parquet_v3
           echo "Fixed_2 training input filtered; suspect rows quarantined."
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
@@ -297,7 +302,7 @@ jobs:
           EXTRA=()
           if [ "${{ inputs.sample_per_file }}" != "0" ]; then EXTRA+=(--sample-per-file "${{ inputs.sample_per_file }}"); fi
           python q1_classifier.py --arch slot \
-            --parquet-dir parquet_v2 --stage fixed_2 \
+            --parquet-dir parquet_v3 --stage fixed_2 \
             "${RESUME_ARGS[@]}" "${EXTRA[@]}" \
             --epochs "${{ inputs.epochs }}" --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" --seed "${{ inputs.seed }}" \
@@ -308,7 +313,7 @@ jobs:
         with:
           name: slot-stage3-fixed2-${{ github.run_id }}
           path: |
-            parquet_v2/*.parquet
+            parquet_v3/*.parquet
             quarantine_fixed2/*.parquet
             filter_fixed2/filter_report.json
             training_output/checkpoint_stage_*.pt
@@ -332,7 +337,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py validate_parquet_v3.py
       - name: Download previous stage
         uses: actions/download-artifact@v4
         with:
@@ -340,10 +345,11 @@ jobs:
           path: prev
       - name: Setup files
         run: |
-          mkdir -p parquet_v2 training_output
-          find prev -path '*/parquet_v2/*.parquet' -exec cp {} parquet_v2/ \;
+          mkdir -p parquet_v3 training_output
+          find prev -path '*/parquet_v3/*.parquet' -exec cp {} parquet_v3/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
+          python validate_parquet_v3.py parquet_v3
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
@@ -372,7 +378,7 @@ jobs:
           if [ "${{ inputs.sample_per_file }}" != "0" ]; then EXTRA+=(--sample-per-file "${{ inputs.sample_per_file }}"); fi
           EXTRA+=(--mixed-sample-size "${{ inputs.mixed_sample_size }}")
           python q1_classifier.py --arch slot \
-            --parquet-dir parquet_v2 --stage mixed \
+            --parquet-dir parquet_v3 --stage mixed \
             "${RESUME_ARGS[@]}" "${EXTRA[@]}" \
             --epochs "${{ inputs.epochs }}" --batch-size "${{ inputs.batch_size }}" \
             --patience "${{ inputs.patience }}" --seed "${{ inputs.seed }}" \

@@ -20,6 +20,9 @@ REQUIRED = ["best_action", "legal_mask", *VISIT_COLS]
 
 def process_file(src: Path, clean_dir: Path, suspect_dir: Path, batch_size: int):
     pf = pq.ParquetFile(src)
+    metadata = pf.schema_arrow.metadata or {}
+    if metadata.get(b"mcts_csv_schema_version") != b"3" or metadata.get(b"parquet_schema_version") != b"3":
+        raise ValueError(f"{src}: expected merged_v3/parquet_v3 schema metadata")
     names = set(pf.schema_arrow.names)
     missing = sorted(set(REQUIRED) - names)
     if missing:
