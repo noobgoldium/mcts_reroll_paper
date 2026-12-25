@@ -82,7 +82,7 @@ BOOT_BATCH = 200      # 한 번에 만드는 재표본 수 (메모리 제한)
 
 def bootstrap_ci(values: np.ndarray, n_boot: int, rng: np.random.Generator):
     values = values[np.isfinite(values)]
-    if values.size < 2:
+    if values.size < 2 or n_boot <= 0:
         return np.nan, np.nan
     if values.size > BOOT_MAX_N:
         mean = values.mean()
