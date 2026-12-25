@@ -28,6 +28,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from analysis_io import write_analysis_csv, write_event_csv
+
 SEED = 42
 OPTION_WEIGHTS = np.asarray([1, 1, 1, 5, 1, 5, 5, 1, 1, 1, 5, 5], dtype=float)
 IDENTITY = ["resource_tier", "goal_id", "biscuit_id", "rng_seed"]
@@ -290,30 +292,37 @@ def main():
     prefix = args.output_prefix
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
 
-    events.to_csv(f"{prefix}_slot_events.csv", index=False)
+    write_event_csv(
+        events, f"{prefix}_slot_events.csv",
+        sort_by=["source", "episode_id", "decision_step", "slot"],
+    )
 
     # 전체 슬롯 통합 곡선과 슬롯별 곡선을 함께 생성한다.
     spent_all = summarize_curve(
-        events, ["resource_tier", "goal_id", "x_light_spent"],
+        events, ["source", "resource_tier", "goal_id", "x_light_spent"],
         args.min_episodes_per_point, args.bootstrap, SEED
     )
     spent_by_slot = summarize_curve(
-        events, ["resource_tier", "goal_id", "slot", "x_light_spent"],
+        events, ["source", "resource_tier", "goal_id", "slot", "x_light_spent"],
         args.min_episodes_per_point, args.bootstrap, SEED
     )
     remaining_all = summarize_curve(
-        events, ["resource_tier", "goal_id", "n_light_remaining"],
+        events, ["source", "resource_tier", "goal_id", "n_light_remaining"],
         args.min_episodes_per_point, args.bootstrap, SEED
     )
     remaining_by_slot = summarize_curve(
-        events, ["resource_tier", "goal_id", "slot", "n_light_remaining"],
+        events, ["source", "resource_tier", "goal_id", "slot", "n_light_remaining"],
         args.min_episodes_per_point, args.bootstrap, SEED
     )
 
-    spent_all.to_csv(f"{prefix}_curve_by_spent.csv", index=False)
-    spent_by_slot.to_csv(f"{prefix}_curve_by_spent_and_slot.csv", index=False)
-    remaining_all.to_csv(f"{prefix}_curve_by_remaining.csv", index=False)
-    remaining_by_slot.to_csv(f"{prefix}_curve_by_remaining_and_slot.csv", index=False)
+    write_analysis_csv(spent_all, f"{prefix}_curve_by_spent.csv", "q2",
+                       sort_by=["source", "goal_id", "resource_tier", "x_light_spent"])
+    write_analysis_csv(spent_by_slot, f"{prefix}_curve_by_spent_and_slot.csv", "q2",
+                       sort_by=["source", "goal_id", "resource_tier", "slot", "x_light_spent"])
+    write_analysis_csv(remaining_all, f"{prefix}_curve_by_remaining.csv", "q2",
+                       sort_by=["source", "goal_id", "resource_tier", "n_light_remaining"])
+    write_analysis_csv(remaining_by_slot, f"{prefix}_curve_by_remaining_and_slot.csv", "q2",
+                       sort_by=["source", "goal_id", "resource_tier", "slot", "n_light_remaining"])
 
     print("\n빛도우 소비량 x별 전체 슬롯 통합 곡선:")
     print(spent_all.to_string(index=False))
