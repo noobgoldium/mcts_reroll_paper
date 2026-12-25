@@ -50,9 +50,10 @@ def _exact_mcnemar_p(a_only: int, b_only: int) -> float:
 
 
 def _read_pairs(paths: list[str]) -> pd.DataFrame:
+    """Stream raw 38-column files and retain only the compact paired outcomes."""
     if not paths:
         raise FileNotFoundError("No Q1 paired CSV files found")
-    frames = []
+
     initial_fields = [
         "initial_seed", "initial_matched", "bg_initial", "bl_initial", "initial_score",
         *[
@@ -61,37 +62,49 @@ def _read_pairs(paths: list[str]) -> pd.DataFrame:
             for name in (f"initial_opt{slot}", f"initial_val{slot}")
         ],
     ]
+    keep_fields = [
+        "resource_tier", "goal_id", "biscuit_id", "policy", "goal_achieved",
+        "bg_spent", "bl_spent", "final_score", "switch_matched",
+        "switch_reason", "terminal_reason", *initial_fields,
+    ]
+    by_id: dict[tuple[int, int, int], dict[str, dict[str, str]]] = {}
+
     for path in sorted(paths):
         validate_csv_file(path, "q1_compare", check_rows=True)
-        frame = pd.read_csv(path)
-        frames.append(frame)
-    raw = pd.concat(frames, ignore_index=True)
-    key = ["resource_tier", "goal_id", "biscuit_id", "policy"]
-    if raw.duplicated(key).any():
-        sample = raw.loc[raw.duplicated(key, keep=False), key].head(5).to_dict("records")
-        raise ValueError(f"duplicate Q1 policy rows across files: {sample}")
+        with Path(path).open("r", newline="", encoding="utf-8-sig") as handle:
+            reader = csv.DictReader(handle)
+            for line_no, row in enumerate(reader, start=2):
+                tier = int(row["resource_tier"])
+                goal = int(row["goal_id"])
+                biscuit_id = int(row["biscuit_id"])
+                policy = row["policy"]
+                key = (tier, goal, biscuit_id)
+                pair = by_id.setdefault(key, {})
+                if policy in pair:
+                    raise ValueError(
+                        f"{path}:{line_no}: duplicate {policy} for tier={tier}, "
+                        f"goal={goal}, biscuit_id={biscuit_id}"
+                    )
+                pair[policy] = {field: row[field] for field in keep_fields}
 
     groups = []
-    for (tier, goal, biscuit_id), pair in raw.groupby(
-        ["resource_tier", "goal_id", "biscuit_id"], sort=True
-    ):
-        policies = set(pair["policy"].astype(str))
-        if policies != {"Q1-A", "Q1-B"} or len(pair) != 2:
+    for (tier, goal, biscuit_id), pair in sorted(by_id.items()):
+        if set(pair) != {"Q1-A", "Q1-B"}:
             raise ValueError(
-                f"incomplete Q1 pair tier={tier}, goal={goal}, biscuit_id={biscuit_id}: {policies}"
+                f"incomplete Q1 pair tier={tier}, goal={goal}, biscuit_id={biscuit_id}: "
+                f"{set(pair)}"
             )
-        a = pair.loc[pair["policy"] == "Q1-A"].iloc[0]
-        b = pair.loc[pair["policy"] == "Q1-B"].iloc[0]
+        a, b = pair["Q1-A"], pair["Q1-B"]
         for field in initial_fields:
-            if str(a[field]) != str(b[field]):
+            if a[field] != b[field]:
                 raise ValueError(
                     f"paired initial state mismatch tier={tier}, goal={goal}, "
                     f"biscuit_id={biscuit_id}, field={field}"
                 )
         groups.append({
-            "resource_tier": int(tier),
-            "goal_id": int(goal),
-            "biscuit_id": int(biscuit_id),
+            "resource_tier": tier,
+            "goal_id": goal,
+            "biscuit_id": biscuit_id,
             "success_a": float(a["goal_achieved"]),
             "success_b": float(b["goal_achieved"]),
             "bg_spent_a": float(a["bg_spent"]),
