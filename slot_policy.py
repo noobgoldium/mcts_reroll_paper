@@ -108,8 +108,10 @@ def load_slot_dataset(parquet_dir: Path, stage: str, cache_dir: Path,
         sig.append([fname, st.st_size, st.st_mtime_ns])
         parquet_file = pq.ParquetFile(p)
         metadata = parquet_file.schema_arrow.metadata or {}
-        if metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION or \\
-                metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION:
+        if (
+            metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION
+            or metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION
+        ):
             raise RuntimeError(
                 f"{p} is not merged_v3/parquet_v3. Re-run preprocess.py from merged_v3."
             )
