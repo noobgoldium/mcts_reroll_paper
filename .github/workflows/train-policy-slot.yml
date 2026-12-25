@@ -53,7 +53,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py filter_suspect_mcts_rows.py mcts_csv_schema.py validate_parquet_v3.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py filter_suspect_mcts_rows.py
       - name: Setup dirs
         run: mkdir -p parquet_v3 training_output "${{ inputs.csv_dir }}"
       - name: Download + preprocess baseline, one tier at a time (disk-bounded)
