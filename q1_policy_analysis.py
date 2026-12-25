@@ -21,7 +21,8 @@ def _bootstrap_ci(values: np.ndarray, n_boot: int, rng: np.random.Generator):
     if values.size < 2 or n_boot <= 0:
         return np.nan, np.nan
     means = np.empty(n_boot, dtype=float)
-    batch = 200
+    # Bound the temporary bootstrap index matrix to roughly 8 MiB.
+    batch = max(1, min(200, 1_000_000 // max(values.size, 1)))
     cursor = 0
     while cursor < n_boot:
         size = min(batch, n_boot - cursor)
@@ -50,7 +51,7 @@ def _exact_mcnemar_p(a_only: int, b_only: int) -> float:
 
 
 def _read_pairs(paths: list[str]) -> pd.DataFrame:
-    """Stream raw 38-column files and retain only the compact paired outcomes."""
+    """Stream each merged goal file and retain only compact paired outcomes."""
     if not paths:
         raise FileNotFoundError("No Q1 paired CSV files found")
 
@@ -63,64 +64,73 @@ def _read_pairs(paths: list[str]) -> pd.DataFrame:
         ],
     ]
     keep_fields = [
-        "resource_tier", "goal_id", "biscuit_id", "policy", "goal_achieved",
-        "bg_spent", "bl_spent", "final_score", "switch_matched",
-        "switch_reason", "terminal_reason", *initial_fields,
+        "goal_achieved", "bg_spent", "bl_spent", "final_score",
+        "switch_matched", "switch_reason", "terminal_reason", *initial_fields,
     ]
-    by_id: dict[tuple[int, int, int], dict[str, dict[str, str]]] = {}
+    records = []
 
     for path in sorted(paths):
         validate_csv_file(path, "q1_compare", check_rows=True)
+        by_id: dict[int, dict[str, dict[str, str]]] = {}
+        file_tier = file_goal = None
         with Path(path).open("r", newline="", encoding="utf-8-sig") as handle:
             reader = csv.DictReader(handle)
             for line_no, row in enumerate(reader, start=2):
                 tier = int(row["resource_tier"])
                 goal = int(row["goal_id"])
                 biscuit_id = int(row["biscuit_id"])
+                if file_tier is None:
+                    file_tier, file_goal = tier, goal
+                if tier != file_tier or goal != file_goal:
+                    raise ValueError(
+                        f"{path}:{line_no}: one merged Q1 file contains multiple tier/goal groups"
+                    )
                 policy = row["policy"]
-                key = (tier, goal, biscuit_id)
-                pair = by_id.setdefault(key, {})
+                pair = by_id.setdefault(biscuit_id, {})
                 if policy in pair:
                     raise ValueError(
-                        f"{path}:{line_no}: duplicate {policy} for tier={tier}, "
-                        f"goal={goal}, biscuit_id={biscuit_id}"
+                        f"{path}:{line_no}: duplicate {policy} for biscuit_id={biscuit_id}"
                     )
                 pair[policy] = {field: row[field] for field in keep_fields}
 
-    groups = []
-    for (tier, goal, biscuit_id), pair in sorted(by_id.items()):
-        if set(pair) != {"Q1-A", "Q1-B"}:
-            raise ValueError(
-                f"incomplete Q1 pair tier={tier}, goal={goal}, biscuit_id={biscuit_id}: "
-                f"{set(pair)}"
-            )
-        a, b = pair["Q1-A"], pair["Q1-B"]
-        for field in initial_fields:
-            if a[field] != b[field]:
+        for biscuit_id, pair in sorted(by_id.items()):
+            if set(pair) != {"Q1-A", "Q1-B"}:
                 raise ValueError(
-                    f"paired initial state mismatch tier={tier}, goal={goal}, "
-                    f"biscuit_id={biscuit_id}, field={field}"
+                    f"incomplete Q1 pair tier={file_tier}, goal={file_goal}, "
+                    f"biscuit_id={biscuit_id}: {set(pair)}"
                 )
-        groups.append({
-            "resource_tier": tier,
-            "goal_id": goal,
-            "biscuit_id": biscuit_id,
-            "success_a": float(a["goal_achieved"]),
-            "success_b": float(b["goal_achieved"]),
-            "bg_spent_a": float(a["bg_spent"]),
-            "bg_spent_b": float(b["bg_spent"]),
-            "bl_spent_a": float(a["bl_spent"]),
-            "bl_spent_b": float(b["bl_spent"]),
-            "final_score_a": float(a["final_score"]),
-            "final_score_b": float(b["final_score"]),
-            "switch_matched_a": int(a["switch_matched"]),
-            "switch_matched_b": int(b["switch_matched"]),
-            "switch_reason_a": int(a["switch_reason"]),
-            "switch_reason_b": int(b["switch_reason"]),
-            "terminal_reason_a": int(a["terminal_reason"]),
-            "terminal_reason_b": int(b["terminal_reason"]),
-        })
-    result = pd.DataFrame(groups)
+            a, b = pair["Q1-A"], pair["Q1-B"]
+            for field in initial_fields:
+                if a[field] != b[field]:
+                    raise ValueError(
+                        f"paired initial state mismatch tier={file_tier}, goal={file_goal}, "
+                        f"biscuit_id={biscuit_id}, field={field}"
+                    )
+            records.append({
+                "resource_tier": int(file_tier),
+                "goal_id": int(file_goal),
+                "biscuit_id": biscuit_id,
+                "success_a": float(a["goal_achieved"]),
+                "success_b": float(b["goal_achieved"]),
+                "bg_spent_a": float(a["bg_spent"]),
+                "bg_spent_b": float(b["bg_spent"]),
+                "bl_spent_a": float(a["bl_spent"]),
+                "bl_spent_b": float(b["bl_spent"]),
+                "final_score_a": float(a["final_score"]),
+                "final_score_b": float(b["final_score"]),
+                "switch_matched_a": int(a["switch_matched"]),
+                "switch_matched_b": int(b["switch_matched"]),
+                "switch_reason_a": int(a["switch_reason"]),
+                "switch_reason_b": int(b["switch_reason"]),
+                "terminal_reason_a": int(a["terminal_reason"]),
+                "terminal_reason_b": int(b["terminal_reason"]),
+            })
+        print(
+            f"  {Path(path).name}: paired biscuits={len(by_id):,}",
+            flush=True,
+        )
+
+    result = pd.DataFrame.from_records(records)
     if result.empty:
         raise RuntimeError("No complete Q1 pairs found")
     return result
