@@ -1,175 +1,144 @@
 #!/usr/bin/env python3
-"""preprocess.py 검증. 실행: python tests/test_preprocess.py [--rows 300000]
+"""Synthetic end-to-end tests for merged_v3 CSV -> parquet_v3 preprocessing."""
+from __future__ import annotations
 
-실제 레거시 CSV(merged/biscuit_tier_0_goal_0_merged.csv, fixed_1_tier_0_goal_0.csv)의
-앞 N행을 임시 디렉터리에 잘라 사용한다 (원본은 읽기 전용).
-"""
-import argparse
-import itertools
+import csv
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import preprocess as P  # noqa: E402
 
-SRC = {
-    "baseline": ROOT / "merged" / "biscuit_tier_0_goal_0_merged.csv",
-    "fixed_1": ROOT / "merged" / "fixed_1_tier_0_goal_0.csv",
-}
+import preprocess as P
+from mcts_csv_schema import expected_header, validate_csv_file
+from validate_parquet_v3 import validate_file
 
 
-def old_valid_rows(df: pd.DataFrame) -> int:
-    """기존(11열) preprocess.valid_chunk 와 동일한 필터의 행 수."""
-    for c in P.REQUIRED:
-        df[c] = pd.to_numeric(df[c], errors="coerce")
-    d = df.dropna(subset=P.REQUIRED)
-    m = ((d.state_samples > 0) & (d.terminal_reason == 0) & d.best_action.between(0, 5)
-         & d.resource_tier.between(0, 4) & d.goal_id.between(0, 9))
-    d = d.loc[m]
-    return int(np.isfinite(d[P.CONTINUOUS].to_numpy(dtype="float64")).all(axis=1).sum())
+def _raw_row(kind: str, tier: int = 0, goal: int = 0, biscuit_id: int = 0):
+    header = expected_header(kind)
+    row = {name: "0" for name in header}
+    row.update({
+        "progress": "0.25", "budget_g": "90000", "budget_l": "3000",
+        "best_action": "5", "best_q": "0.5", "q_general": "-1",
+        "q_light_avg": "0", "goal_id": str(goal), "resource_tier": str(tier),
+        "biscuit_id": str(biscuit_id), "matched_at_switch": "-1",
+        "bl_remaining_at_switch": "-1", "light_session_active": "0",
+        "q_stop": "0.5", "q_continue": "0", "biscuit_score": "0.2",
+        "matched_count": "1" if kind == "general" else "2",
+        "goal_achieved": "0", "bg_spent": "0", "bl_spent": "0",
+        "decision_step": "0", "terminal_reason": "0", "rng_seed": "12345",
+        "state_samples": "20", "state_progress_mean": "0.25",
+        "state_matched_mean": "1", "state_bg_mean": "100",
+        "state_bl_mean": "20", "state_score_mean": "0.2",
+        "state_matched_min": "1", "state_matched_max": "1",
+        "q_stop_visits": "1", "q_continue_visits": "0",
+        "q_continue_action": "-1",
+        "visits_general": "0", "visits_light_0": "0",
+        "visits_light_1": "0", "visits_light_2": "0",
+        "visits_light_3": "0", "visits_stop": "1", "legal_mask": "32",
+    })
+    if kind == "fixed":
+        row["fixed_slot_mask"] = "3"
+        row["light_session_active"] = "1"
+    for opt in range(12):
+        row[f"opt{opt}_tier"] = "1"
+    for t in range(5):
+        row[f"tier_{t}"] = "1" if t == tier else "0"
+    for slot in range(4):
+        row.update({
+            f"slot{slot}_opt_idx": str(slot),
+            f"slot{slot}_value": "3.0",
+            f"slot{slot}_tier": "1",
+            f"slot{slot}_matched": "1" if (kind == "fixed" and slot < 2) else "0",
+            f"slot{slot}_match_event": "0",
+            f"slot{slot}_match_action": "-1",
+            f"slot{slot}_match_x": "-1",
+            f"slot{slot}_match_step": "-1",
+            f"slot{slot}_match_score": "-1",
+            f"q_light_{slot}": "",
+        })
+    return row
 
 
-def truncate(name: str, rows: int, dst: Path) -> Path:
-    out = dst / SRC[name].name
-    with open(SRC[name]) as f, open(out, "w") as g:
-        g.writelines(itertools.islice(f, rows + 1))
-    return out
+def _write_raw(path: Path, kind: str, rows: int = 6):
+    header = expected_header(kind)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        for biscuit_id in range(rows):
+            writer.writerow(_raw_row(kind, biscuit_id % 5, biscuit_id % 10, biscuit_id))
 
 
-def add_new_schema(src: Path, dst: Path) -> None:
-    """레거시 CSV 에 합성 새 11열을 붙임 (일부 행은 일부러 비정상/미방문으로 만든다)."""
-    df = pd.read_csv(src)
-    n = len(df)
-    rng = np.random.default_rng(1)
-    mc = df["matched_count"].to_numpy()
-    legal = np.zeros(n, dtype=int)
-    legal |= ((df.budget_g >= 1) & (mc < 2)).to_numpy().astype(int)
-    for s in range(4):
-        legal |= (((df.budget_l >= 1) & (mc > 0) & (df[f"slot{s}_matched"] == 0))
-                  .to_numpy().astype(int)) << (s + 1)
-    legal |= 1 << 5
-    best = df["best_action"].to_numpy()
-    visits = rng.integers(1, 500, size=(n, 6))
-    visits[(legal[:, None] >> np.arange(6)) & 1 == 0] = 0       # 불법 → 0
-    # best_action 은 항상 방문됨; 합법인 다른 행동 일부는 미방문
-    miss = rng.random((n, 6)) < 0.3
-    visits[miss] = 0
-    ok = best >= 0
-    visits[np.arange(n)[ok], best[ok]] = np.maximum(visits[np.arange(n)[ok], best[ok]], 5)
-    legal[ok] |= 1 << best[ok]
-    for k, c in enumerate(P.V_COLS):
-        df[c] = visits[:, k]
-    q = rng.random((n, 6)) * 3
-    for i in range(4):
-        col = df.get("_x", None)
-        df[f"q_light_{i}"] = np.where(visits[:, 1 + i] > 0, q[:, 1 + i], np.nan)
-    df["legal_mask"] = legal
-    # 기존 q_general/q_stop 은 sentinel -1 유지(엔진과 동일)
-    df["q_general"] = np.where(visits[:, 0] > 0, q[:, 0], -1.0)
-    df["q_stop"] = np.where(visits[:, 5] > 0, q[:, 5], -1.0)
-    df.to_csv(dst, index=False)
+class MergedV3PreprocessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.csv_dir = self.root / "merged_v3"
+        self.parquet_dir = self.root / "parquet_v3"
 
+    def tearDown(self):
+        self.tmp.cleanup()
 
-def convert(csv_dir: Path, group: str, out_dir: Path, verify: int = 500):
-    pat = P.GROUPS[group]
-    out = out_dir / f"{group}.parquet"
-    n, st = P.convert_group(str(csv_dir), pat, out, 50_000)
-    P.verify_group(str(csv_dir), pat, out, verify, chunksize=50_000)
-    return out, n, st
+    def test_general_v3_to_tiered_parquet_preserves_new_fields(self):
+        _write_raw(
+            self.csv_dir / "biscuit_tier_0_goal_0_merged.csv",
+            "general", rows=5,
+        )
+        header = validate_csv_file(
+            self.csv_dir / "biscuit_tier_0_goal_0_merged.csv", "general", check_rows=True
+        )
+        self.assertEqual(len(header), len(expected_header("general")))
+        n, stats = P.convert_group(
+            str(self.csv_dir), P.GROUPS["baseline"],
+            self.parquet_dir / "baseline_t0.parquet", 3, "general",
+        )
+        self.assertEqual(n, 5)
+        self.assertEqual(stats["new_rows"], 5)
+        self.assertEqual(stats["new_violations"], 0)
+        result = validate_file(self.parquet_dir / "baseline_t0.parquet")
+        self.assertEqual(result["rows"], 5)
+        table = pq.read_table(self.parquet_dir / "baseline_t0.parquet")
+        self.assertIn("light_session_active", table.column_names)
+        self.assertIn("bl_remaining_at_switch", table.column_names)
+        for slot in range(4):
+            self.assertIn(f"slot{slot}_match_x", table.column_names)
 
+    def test_fixed_v3_to_parquet_preserves_fixed_mask_and_session(self):
+        _write_raw(self.csv_dir / "fixed_2_tier_0_goal_0.csv", "fixed", rows=3)
+        n, _ = P.convert_group(
+            str(self.csv_dir), P.GROUPS["fixed_2"],
+            self.parquet_dir / "fixed_2_t0.parquet", 100, "fixed",
+        )
+        self.assertEqual(n, 3)
+        validate_file(self.parquet_dir / "fixed_2_t0.parquet")
+        table = pq.read_table(self.parquet_dir / "fixed_2_t0.parquet").to_pandas()
+        self.assertTrue((table["fixed_slot_mask"] == 3).all())
+        self.assertTrue((table["light_session_active"] == 1).all())
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--rows", type=int, default=300_000)
-    args = ap.parse_args()
-    tmp = Path(tempfile.mkdtemp(prefix="pp_test_"))
+    def test_wrong_raw_header_fails_before_conversion(self):
+        path = self.csv_dir / "biscuit_tier_0_goal_0_merged.csv"
+        _write_raw(path, "general", rows=1)
+        df = P.pd.read_csv(path)
+        df = df.drop(columns=["light_session_active"])
+        df.to_csv(path, index=False)
+        with self.assertRaisesRegex(ValueError, "header mismatch"):
+            P.convert_group(
+                str(self.csv_dir), P.GROUPS["baseline"],
+                self.parquet_dir / "baseline_t0.parquet", 100, "general",
+            )
 
-    # (a) 레거시 실데이터
-    for name in SRC:
-        d = tmp / f"legacy_{name}"
-        d.mkdir()
-        src = truncate(name, args.rows, d)
-        raw = pd.read_csv(src, usecols=P.needed_columns(pd.read_csv(src, nrows=0).columns.tolist()),
-                          dtype="float64")
-        expect = old_valid_rows(raw.copy())
-        out, n, st = convert(d, name, tmp / f"pq_legacy_{name}")
-        assert n == expect, f"{name}: 행 수 {n} != 기존 로직 {expect}"
-        t = pq.read_table(out).to_pandas()
-        assert len(t) == n
-        # 슬롯 값 일치
-        ref = raw.loc[(raw.state_samples > 0) & (raw.terminal_reason == 0)
-                      & raw.best_action.between(0, 5)].reset_index(drop=True)
-        for s in range(4):
-            assert np.array_equal(t[f"slot{s}_opt_idx"].to_numpy(), ref[f"slot{s}_opt_idx"].to_numpy()[:n])
-            assert np.allclose(t[f"slot{s}_value"].to_numpy(), ref[f"slot{s}_value"].to_numpy()[:n])
-        miss = st["legacy_best_not_legal"] / st["legacy_rows"]
-        print(f"(a) {name}: rows={n:,} (기존 로직 {expect:,}) 유도 legal_mask 미포함 비율={miss:.4%}")
-        assert miss < 0.001, "유도 legal_mask 가 best_action 을 놓침"
-        # 레거시: q_light 전부 NaN, 일반/ stop q 는 -1 → NaN
-        assert t[P.Q_LIGHT].isna().all().all()
-        assert not (t[["q_general", "q_stop", "best_q"]].stack() < 0).any()
-        print(f"    columns={len(t.columns)} dtypes ok; q_general 유효 {t.q_general.notna().mean():.3f}")
-
-    # (b) 합성 신규 스키마
-    d = tmp / "new_schema"
-    d.mkdir()
-    src = truncate("baseline", 60_000, d)
-    new_csv = d / "biscuit_tier_0_goal_0_merged.csv"
-    add_new_schema(src, new_csv)
-    out, n, st = convert(d, "baseline", tmp / "pq_new")
-    t = pq.read_table(out).to_pandas()
-    assert st["new_rows"] == n and st["new_violations"] == 0, st
-    for k in range(6):
-        qc, vc = P.Q_COLS[k], P.V_COLS[k]
-        assert (t.loc[t[vc] == 0, qc].isna()).all(), f"{qc}: visits==0 인데 값 존재"
-        assert (t.loc[t[vc] > 0, qc].notna()).all(), f"{qc}: visits>0 인데 NaN"
-        assert (t[qc].dropna() >= 0).all()
-    assert (((t.legal_mask.to_numpy().astype(int) >> t.best_action.to_numpy().astype(int)) & 1) == 1).all()
-    assert t.q_light_0.isna().any() and t.q_light_0.notna().any()
-    print(f"(b) 신규 스키마: rows={n:,}, q_light_0 NaN 비율={t.q_light_0.isna().mean():.3f}, 위반=0")
-
-    # (b2) 위반 비율이 한계를 넘으면 비정상 종료
-    df = pd.read_csv(new_csv)
-    df.loc[df.index[: len(df) // 2], "legal_mask"] = 32  # STOP 만 합법 → 대부분 위반
-    bad = tmp / "bad"
-    bad.mkdir()
-    df.to_csv(bad / "biscuit_tier_0_goal_0_merged.csv", index=False)
-    try:
-        P.convert_group(str(bad), P.GROUPS["baseline"], tmp / "pq_bad" / "baseline.parquet", 50_000)
-        raise AssertionError("위반 과다인데 종료되지 않음")
-    except SystemExit as e:
-        print(f"(b2) 위반 과다 → 비정상 종료 확인: {str(e)[:60]}")
-
-    # (c) 기존 q1_classifier 로더 호환 (REQUIRED projection)
-    try:
-        import q1_classifier as Q
-        pdir = tmp / "pq_new"
-        cont, tier, goal, act, bid, n2 = Q.load_parquet_to_memmap(pdir, "baseline", tmp / "cache")
-        assert n2 == n and cont.shape == (n, 5)
-        print(f"(c) q1_classifier.load_parquet_to_memmap OK: {n2:,}행")
-    except ImportError as e:
-        print(f"(c) 건너뜀(의존성 없음): {e}")
-
-    # (d) 회귀: tier 4 처럼 budget_g 가 uint16 을 넘어도 값이 보존되어야 한다
-    big = pd.read_csv(new_csv, nrows=2000)
-    big["budget_g"] = 103_286
-    big["bg_spent"] = 70_000
-    cols, _ = P.transform(big.copy())
-    assert int(cols["budget_g"].max()) == 103_286 and int(cols["bg_spent"].max()) == 70_000
-    print("(d) 큰 budget_g/bg_spent 보존 OK")
-
-    # 크기 추정
-    row_bytes = sum(np.dtype(P.NP[k]).itemsize for _, k in P.SPEC)
-    comp = (tmp / "pq_new" / "baseline.parquet").stat().st_size / n
-    print(f"컬럼 {len(P.SPEC)}개, 행당 압축 전 {row_bytes}B, 압축 후(합성 데이터) {comp:.0f}B")
-    print("ALL TESTS PASSED")
+    def test_out_of_range_integer_fails_instead_of_silent_truncation(self):
+        row = _raw_row("general")
+        row["budget_g"] = "4294967296"
+        with self.assertRaises(SystemExit):
+            P.transform(P.pd.DataFrame([row]))
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main(verbosity=2)
