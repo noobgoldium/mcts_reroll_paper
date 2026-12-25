@@ -28,6 +28,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from mcts_csv_schema import validate_header as validate_mcts_header
+
 from analysis_io import write_analysis_csv, write_event_csv
 
 SEED = 42
@@ -160,7 +162,9 @@ def load_slot_events(sources):
         per_source_files[source_label] = len(files)
         # 파일(tier x goal) 단위로 이벤트만 추출한다: 전체 행을 메모리에 모으지 않는다.
         for path in files:
-            header = pd.read_csv(path, nrows=0).columns
+            header = pd.read_csv(path, nrows=0).columns.tolist()
+            schema_kind = "general" if source_label == "general" else "fixed"
+            validate_mcts_header(header, schema_kind, path)
             missing = sorted(expected - set(header))
             if missing:
                 raise ValueError(
