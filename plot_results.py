@@ -35,6 +35,8 @@ SOURCE_MARKERS = {
 Q1_GROUPS = {
     "switch_1": ("Switch after 1 match (observed)", "#257de0"),
     "switch_2": ("Switch after 2 matches (observed)", "#f47230"),
+    "q1_a": ("Q1-A paired policy", "#257de0"),
+    "q1_b": ("Q1-B paired policy", "#f47230"),
     "fixed_1": ("Fixed-1-slot cohort", "#257de0"),
     "fixed_2": ("Fixed-2-slot cohort", "#f47230"),
 }
@@ -63,7 +65,7 @@ plt.rcParams.update({
 
 def _q1_groups(df: pd.DataFrame) -> list[str]:
     available = set(df["comparison_group"].astype(str))
-    for pair in (["switch_1", "switch_2"], ["fixed_1", "fixed_2"]):
+    for pair in (["switch_1", "switch_2"], ["fixed_1", "fixed_2"], ["q1_a", "q1_b"]):
         if set(pair).issubset(available):
             return pair
     known = [key for key in Q1_GROUPS if key in available]
@@ -163,8 +165,10 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
 
     if all(group.startswith("switch_") for group in groups):
         note = "Observed MCTS trajectories; not a randomized causal comparison."
-    else:
+    elif all(group.startswith("fixed_") for group in groups):
         note = "Fixed-slot groups are independent cohorts; not a paired-biscuit comparison."
+    else:
+        note = "Q1-A/Q1-B share the same initial biscuit; paired policy comparison."
     fig.text(
         0.5, -0.045,
         note + " Labels show success rate and biscuit count; error bars are 95% CI.",
