@@ -1,53 +1,97 @@
 #!/usr/bin/env python3
-"""
-Q1 paired policy comparison using the EXPLICIT fixed-slot experiments.
+"""Q1 summary for the two fixed-slot experiment cohorts.
 
-fixed_1 = 모든 biscuit이 매칭 슬롯 1개에서 빛도우로 강제 전환 (Q1-A)
-fixed_2 = 모든 biscuit이 매칭 슬롯 2개에서 빛도우로 강제 전환 (Q1-B)
-
-q1_matched_at_switch_analysis.py 는 baseline MCTS가 '자연스럽게' 선택한
-전환 시점을 관찰하는 방식이라, 보상 함수가 편향되면 한쪽 전환 시점 데이터가
-거의 없어진다(실제로 관측된 문제). 이 스크립트는 그 대신 fixed_1/fixed_2를
-각각 독립적으로 강제 생성한 데이터를 쓰므로, MCTS의 전환 선호와 무관하게
-두 정책을 항상 비교할 수 있다.
-
-주의: fixed_1과 fixed_2는 서로 다른 실행에서 생성된 독립 표본이다
-(동일 biscuit_id paired 비교가 아니라 group 간 비교). 보상 함수 자체가
-편향돼 있으면 성공률/점수의 절대값도 영향을 받을 수 있으므로, 이 비교는
-'두 강제 정책 중 상대적으로 어느 쪽이 나은가'를 보는 용도로만 쓴다.
-
-Usage:
-  python q1_fixed_policy_analysis.py --fixed1-dir merged_v2 --fixed2-dir merged_v2 \
-      --output out/q1_switch_summary_fixed.csv
+The file family (fixed_1 or fixed_2) is the experimental-group identity.
+matched_at_switch is retained only as a diagnostic because a fixed-slot cohort
+is not the same thing as an observed switch-threshold cohort.
 """
 import argparse
 import glob
 import os
 
+import numpy as np
 import pandas as pd
 
-from q1_matched_at_switch_analysis import aggregate_file, analyze, print_verdict
+from analysis_io import write_analysis_csv
+from q1_matched_at_switch_analysis import aggregate_file, bootstrap_ci
 
 
-def load_policy(csv_dir: str, pattern: str, forced_mas: int) -> pd.DataFrame:
+def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
     files = sorted(glob.glob(os.path.join(csv_dir, pattern)))
     if not files:
         raise FileNotFoundError(f"CSV 없음: {csv_dir}/{pattern}")
     frames = []
     for i, path in enumerate(files, 1):
         df = aggregate_file(path)
-        bad = df["matched_at_switch"] != forced_mas
-        if bad.any():
+        mismatch = df["matched_at_switch"] != fixed_slots
+        if mismatch.any():
+            observed = df.loc[mismatch, "matched_at_switch"].value_counts().sort_index().to_dict()
             print(
-                f"  경고: {os.path.basename(path)} 에서 matched_at_switch != {forced_mas} "
-                f"인 행 {int(bad.sum())}개 (강제 전환이 적용 안 된 biscuit일 수 있음, 그대로 포함)",
+                f"  진단: {os.path.basename(path)}의 실제 switch 시점이 fixed_{fixed_slots}와 "
+                f"다른 biscuit {int(mismatch.sum()):,}건; 관측값 분포={observed}. "
+                "코호트는 파일 출처(fixed_1/fixed_2)로 분류합니다.",
                 flush=True,
             )
+        df["comparison_group"] = f"fixed_{fixed_slots}"
         frames.append(df)
         print(f"  [{i}/{len(files)}] {os.path.basename(path)}: biscuit {len(df):,}", flush=True)
+
     out = pd.concat(frames, ignore_index=True)
-    print(f"{pattern}: {len(files)}개 파일, biscuit {len(out):,}건", flush=True)
+    key = ["resource_tier", "goal_id", "biscuit_id"]
+    duplicated = out.duplicated(key, keep=False)
+    if duplicated.any():
+        sample = out.loc[duplicated, key].head(5).to_dict("records")
+        raise ValueError(f"{pattern}: 중복 biscuit identity 발견: {sample}")
+    print(
+        f"{pattern}: {len(files)}개 파일, biscuit {len(out):,}건, "
+        f"실험군=fixed_{fixed_slots}",
+        flush=True,
+    )
     return out
+
+
+def analyze_fixed(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    rows = []
+    for (tier, goal, comparison_group), group in biscuits.groupby(
+        ["resource_tier", "goal_id", "comparison_group"], sort=True
+    ):
+        achieved = group["goal_achieved"].to_numpy(dtype=float)
+        bg = group["bg_spent"].to_numpy(dtype=float)
+        bl = group["bl_spent"].to_numpy(dtype=float)
+        score = group["biscuit_score"].to_numpy(dtype=float)
+        switch = group["matched_at_switch"].to_numpy(dtype=float)
+
+        success_rate = float(np.nanmean(achieved))
+        success_lo, success_hi = bootstrap_ci(achieved, n_boot, rng)
+        bg_lo, bg_hi = bootstrap_ci(bg, n_boot, rng)
+        bl_lo, bl_hi = bootstrap_ci(bl, n_boot, rng)
+        total = len(biscuits[
+            (biscuits["resource_tier"] == tier) & (biscuits["goal_id"] == goal)
+        ])
+
+        rows.append({
+            "resource_tier": int(tier),
+            "goal_id": int(goal),
+            "comparison_group": comparison_group,
+            "group_label": f"{comparison_group} fixed-slot cohort",
+            "biscuit_count": len(group),
+            "biscuit_pct": round(len(group) / total * 100, 1) if total else np.nan,
+            "success_rate": success_rate,
+            "success_ci95_low": success_lo,
+            "success_ci95_high": success_hi,
+            "bg_spent_mean": float(np.nanmean(bg)),
+            "bg_spent_ci95_low": bg_lo,
+            "bg_spent_ci95_high": bg_hi,
+            "bl_spent_mean": float(np.nanmean(bl)),
+            "bl_spent_ci95_low": bl_lo,
+            "bl_spent_ci95_high": bl_hi,
+            "score_mean": float(np.nanmean(score)),
+            "observed_matched_at_switch_mean": float(np.nanmean(switch)),
+            "observed_switch_1_pct": float(np.mean(switch == 1) * 100),
+            "observed_switch_2_pct": float(np.mean(switch == 2) * 100),
+        })
+    return pd.DataFrame(rows)
 
 
 def main():
@@ -58,21 +102,24 @@ def main():
     ap.add_argument("--bootstrap", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+    if args.bootstrap < 0:
+        ap.error("--bootstrap은 0 이상이어야 합니다.")
 
-    a = load_policy(args.fixed1_dir, "fixed_1_tier_*_goal_*.csv", forced_mas=1)
-    b = load_policy(args.fixed2_dir, "fixed_2_tier_*_goal_*.csv", forced_mas=2)
+    a = load_policy(args.fixed1_dir, "fixed_1_tier_*_goal_*.csv", fixed_slots=1)
+    b = load_policy(args.fixed2_dir, "fixed_2_tier_*_goal_*.csv", fixed_slots=2)
     biscuits = pd.concat([a, b], ignore_index=True)
+    summary = analyze_fixed(biscuits, args.bootstrap, args.seed)
 
-    summary = analyze(biscuits, args.bootstrap, args.seed)
-    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
-    summary.to_csv(args.output, index=False)
+    write_analysis_csv(
+        summary, args.output, "q1",
+        sort_by=["goal_id", "resource_tier", "comparison_group"],
+    )
     print(f"\n저장: {args.output}")
     print(summary.to_string(index=False))
-    print_verdict(summary)
     print(
-        "\n주의: fixed_1/fixed_2는 서로 다른 실행에서 생성된 독립 표본이다 "
-        "(동일 biscuit_id paired 비교가 아님). 신뢰구간은 각 그룹의 독립 bootstrap이다. "
-        "보상함수 편향이 있는 동안에는 절대 성공률보다 두 정책 간 상대적 차이 위주로 해석할 것."
+        "\n주의: fixed_1/fixed_2는 서로 다른 실행에서 생성된 독립 표본입니다. "
+        "comparison_group은 fixed 파일 출처로 결정하며, matched_at_switch는 실제 전환 시점 "
+        "진단값일 뿐 fixed 실험군을 재분류하는 데 사용하지 않습니다."
     )
 
 
