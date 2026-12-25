@@ -142,11 +142,14 @@ def read_q2_summary(path: str | Path) -> pd.DataFrame:
         if ((vals < -1e-6) | (vals > 1.0 + 1e-6)).any():
             raise ValueError(f"{path}: {column} must be within [0, 1]")
     df["meets_min_episodes"] = _parse_bool(df["meets_min_episodes"], path, "meets_min_episodes")
-    expected = feynman_threshold(df["n_light_remaining"].to_numpy(dtype=float))
-    actual = df["mean_feynman_reference"].to_numpy(dtype=float)
-    if not np.allclose(actual, expected, rtol=1e-6, atol=1e-6, equal_nan=False):
-        raise ValueError(f"{path}: mean_feynman_reference does not match sqrt(n)/(sqrt(n)+1)")
+    if "x_light_spent" not in df.columns:
+        expected = feynman_threshold(df["n_light_remaining"].to_numpy(dtype=float))
+        actual = df["mean_feynman_reference"].to_numpy(dtype=float)
+        if not np.allclose(actual, expected, rtol=1e-6, atol=1e-6, equal_nan=False):
+            raise ValueError(f"{path}: mean_feynman_reference does not match sqrt(n)/(sqrt(n)+1)")
     keys = ["source", "goal_id", "resource_tier", "n_light_remaining"]
+    if "x_light_spent" in df.columns:
+        keys.append("x_light_spent")
     if "slot" in df.columns:
         keys.insert(1, "slot")
     if df.duplicated(keys).any():
