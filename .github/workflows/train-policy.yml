@@ -57,7 +57,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
+          pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
 
       - name: Validate trainer and legacy checkpoint compatibility
         run: |
@@ -185,7 +185,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
+          pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
 
       - name: Download stage1 artifacts
         uses: actions/download-artifact@v4
@@ -299,7 +299,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
+          pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
 
       - name: Download stage2 artifacts
         uses: actions/download-artifact@v4
@@ -413,7 +413,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q numpy pandas pyarrow scikit-learn
+          pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
 
       - name: Download stage3 artifacts
         uses: actions/download-artifact@v4
