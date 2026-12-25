@@ -471,7 +471,7 @@ struct MCTSTree {
 
                 // Crucial: do not store/replay one child biscuit. Resample this
                 // action's outcome on every traversal of this action-history node.
-                apply_action(b, bg, bl, action, light_session_active)
+                apply_action(b, bg, bl, action, light_session_active);
                 idx = child;
 
                 if (expanded) {
