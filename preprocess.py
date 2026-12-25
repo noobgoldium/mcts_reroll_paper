@@ -104,7 +104,7 @@ def needed_columns(header: list[str]) -> list[str]:
 
 def _col(df: pd.DataFrame, name: str, default: float) -> np.ndarray:
     if name in df.columns:
-        return df[name].to_numpy(dtype="float64", copy=True)
+        return pd.to_numeric(df[name], errors="coerce").to_numpy(dtype="float64", copy=True)
     return np.full(len(df), default, dtype="float64")
 
 
