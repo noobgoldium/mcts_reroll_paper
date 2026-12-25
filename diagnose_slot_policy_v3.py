@@ -4,6 +4,7 @@ import argparse,json
 from pathlib import Path
 import numpy as np,pandas as pd
 import pyarrow.parquet as pq
+PARQUET_SCHEMA_VERSION=b"3"
 A=["GENERAL_REROLL","LIGHT_SLOT_0","LIGHT_SLOT_1","LIGHT_SLOT_2","LIGHT_SLOT_3","STOP"]
 Q=["q_general","q_light_0","q_light_1","q_light_2","q_light_3","q_stop"]
 V=["visits_general","visits_light_0","visits_light_1","visits_light_2","visits_light_3","visits_stop"]
@@ -11,7 +12,9 @@ S=[f"slot{i}_{k}" for i in range(4) for k in ("opt_idx","value","tier","matched"
 B=["best_action","legal_mask","state_samples","terminal_reason","matched_count","goal_id","resource_tier","decision_step","fixed_slot_mask"]
 O=["progress","budget_g","budget_l","state_progress_mean","state_matched_mean","state_bg_mean","state_bl_mean"]
 def sample(path,limit,seed):
- pf=pq.ParquetFile(path); names=set(pf.schema_arrow.names); miss=[x for x in B+Q+V+S if x not in names]
+ pf=pq.ParquetFile(path); metadata=pf.schema_arrow.metadata or {};
+ if metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION or metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION: raise RuntimeError(f"{path} is not merged_v3/parquet_v3")
+ names=set(pf.schema_arrow.names); miss=[x for x in B+Q+V+S if x not in names]
  if miss: raise ValueError(f"{path.name}: missing {miss}")
  cols=B+Q+V+S+[x for x in O if x in names]; rng=np.random.default_rng(seed); r=None; seen=0
  for batch in pf.iter_batches(batch_size=100000,columns=cols):
@@ -29,7 +32,7 @@ def sample(path,limit,seed):
    seen+=n
  return (r if r is not None else pd.DataFrame(columns=cols)),seen
 def main():
- p=argparse.ArgumentParser(); p.add_argument("--parquet-dir",default="parquet_v2"); p.add_argument("--sample-per-file",type=int,default=20000); p.add_argument("--seed",type=int,default=20261224); p.add_argument("--out",default="diagnostics/slot_policy_search_v3.json"); a=p.parse_args()
+ p=argparse.ArgumentParser(); p.add_argument("--parquet-dir",default="parquet_v3"); p.add_argument("--sample-per-file",type=int,default=20000); p.add_argument("--seed",type=int,default=20261224); p.add_argument("--out",default="diagnostics/slot_policy_search_v3.json"); a=p.parse_args()
  root=Path(a.parquet_dir); files=sorted(x for pre in ("baseline","fixed_1","fixed_2") for x in root.glob(f"{pre}_t*.parquet"))
  if not files: raise SystemExit(f"No parquet shards under {root}")
  frames=[]; counts={}; seen={}
