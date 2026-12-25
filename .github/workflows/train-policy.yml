@@ -28,6 +28,11 @@ on:
         required: false
         default: ""
         type: string
+      hf_repo_id:
+        description: "merged_v3 데이터가 있는 Hugging Face dataset repo id"
+        required: true
+        default: "Noobgoldium/mcts-reroll-paper"
+        type: string
 
 permissions:
   contents: read
@@ -45,10 +50,6 @@ jobs:
           lfs: false
           fetch-depth: 1
 
-      - name: LFS pull — baseline CSV only
-        run: |
-          git lfs pull --include="merged/biscuit_tier_*_goal_*_merged.csv"
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -60,7 +61,7 @@ jobs:
 
       - name: Validate trainer and legacy checkpoint compatibility
         run: |
-          python -m py_compile q1_classifier.py preprocess.py
+          python -m py_compile q1_classifier.py preprocess.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py
           python - <<'PY'
           import torch
           from q1_classifier import ACTIONS, HIDDEN, PolicyMLP, adapt_checkpoint_state
@@ -82,10 +83,24 @@ jobs:
           print("Python syntax OK; legacy 5-action checkpoint maps into fixed 6-action head.")
           PY
 
-      - name: Preprocess → baseline.parquet
+      - name: Download + preprocess baseline from merged_v3 (tier-bounded)
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
-          mkdir -p parquet
-          python preprocess.py --csv-dir merged --out-dir parquet --group baseline
+          set -e
+          mkdir -p merged_v3 parquet_v3
+          for T in 0 1 2 3 4; do
+            echo "=== baseline tier $T ==="
+            if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" \
+              --out-dir merged_v3; then
+              python preprocess.py --csv-dir merged_v3 --out-dir parquet_v3 \
+                --group baseline --tier "$T" --verify 1000
+              rm -f merged_v3/biscuit_tier_${T}_goal_*_merged.csv
+            else
+              echo "baseline tier $T 없음, 건너뜀"
+            fi
+          done
+          python validate_parquet_v3.py parquet_v3
 
       - name: Download resume checkpoint (baseline)
         if: ${{ inputs.resume_run_id != '' }}
@@ -129,7 +144,7 @@ jobs:
           fi
 
           python q1_classifier.py \
-            --parquet-dir parquet \
+            --parquet-dir parquet_v3 \
             --stage baseline \
             "${RESUME_ARGS[@]}" \
             --epochs "${{ inputs.epochs }}" \
@@ -143,7 +158,7 @@ jobs:
         with:
           name: stage1-baseline-${{ github.run_id }}
           path: |
-            parquet/baseline.parquet
+            parquet_v3/baseline_t*.parquet
             training_output/checkpoint_stage_baseline.pt
             training_output/metrics_baseline.json
             training_output/history_baseline.csv
@@ -163,10 +178,6 @@ jobs:
           lfs: false
           fetch-depth: 1
 
-      - name: LFS pull — fixed_1 CSV only
-        run: |
-          git lfs pull --include="merged/fixed_1_tier_*_goal_*.csv"
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -184,14 +195,30 @@ jobs:
 
       - name: Setup files
         run: |
-          mkdir -p parquet training_output
+          mkdir -p parquet_v3 training_output
           echo "=== stage1 artifact 구조 ===" && find stage1 -type f 2>/dev/null || echo "(비어있음)"
-          cp stage1/baseline.parquet parquet/ 2>/dev/null || cp stage1/parquet/baseline.parquet parquet/
+          find stage1 -name '*.parquet' -exec cp {} parquet_v3/ \\;
           cp stage1/checkpoint_stage_baseline.pt training_output/ 2>/dev/null || cp stage1/training_output/checkpoint_stage_baseline.pt training_output/
+          python validate_parquet_v3.py parquet_v3
 
-      - name: Preprocess → fixed_1.parquet
+      - name: Download + preprocess fixed_1 from merged_v3 (tier-bounded)
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
-          python preprocess.py --csv-dir merged --out-dir parquet --group fixed_1
+          set -e
+          mkdir -p merged_v3
+          for T in 0 1 2 3 4; do
+            echo "=== fixed_1 tier $T ==="
+            if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" \
+              --out-dir merged_v3; then
+              python preprocess.py --csv-dir merged_v3 --out-dir parquet_v3 \
+                --group fixed_1 --tier "$T" --verify 1000
+              rm -f merged_v3/fixed_1_tier_${T}_goal_*.csv
+            else
+              echo "fixed_1 tier $T 없음, 건너뜀"
+            fi
+          done
+          python validate_parquet_v3.py parquet_v3
 
       - name: Download resume checkpoint (fixed_1)
         if: ${{ inputs.resume_run_id != '' }}
@@ -230,7 +257,7 @@ jobs:
           fi
 
           python q1_classifier.py \
-            --parquet-dir parquet \
+            --parquet-dir parquet_v3 \
             --stage fixed_1 \
             "${RESUME_ARGS[@]}" \
             --epochs "${{ inputs.epochs }}" \
@@ -244,8 +271,8 @@ jobs:
         with:
           name: stage2-fixed1-${{ github.run_id }}
           path: |
-            parquet/baseline.parquet
-            parquet/fixed_1.parquet
+            parquet_v3/baseline_t*.parquet
+            parquet_v3/fixed_1_t*.parquet
             training_output/checkpoint_stage_fixed_1.pt
             training_output/metrics_fixed_1.json
             training_output/history_fixed_1.csv
@@ -265,10 +292,6 @@ jobs:
           lfs: false
           fetch-depth: 1
 
-      - name: LFS pull — fixed_2 CSV only
-        run: |
-          git lfs pull --include="merged/fixed_2_tier_*_goal_*.csv"
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -286,15 +309,30 @@ jobs:
 
       - name: Setup files
         run: |
-          mkdir -p parquet training_output
+          mkdir -p parquet_v3 training_output
           echo "=== stage2 artifact 구조 ===" && find stage2 -type f 2>/dev/null || echo "(비어있음)"
-          cp stage2/baseline.parquet parquet/ 2>/dev/null || cp stage2/parquet/baseline.parquet parquet/
-          cp stage2/fixed_1.parquet parquet/ 2>/dev/null || cp stage2/parquet/fixed_1.parquet parquet/
+          find stage2 -name '*.parquet' -exec cp {} parquet_v3/ \\;
           cp stage2/checkpoint_stage_fixed_1.pt training_output/ 2>/dev/null || cp stage2/training_output/checkpoint_stage_fixed_1.pt training_output/
+          python validate_parquet_v3.py parquet_v3
 
-      - name: Preprocess → fixed_2.parquet
+      - name: Download + preprocess fixed_2 from merged_v3 (tier-bounded)
+        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
-          python preprocess.py --csv-dir merged --out-dir parquet --group fixed_2
+          set -e
+          mkdir -p merged_v3
+          for T in 0 1 2 3 4; do
+            echo "=== fixed_2 tier $T ==="
+            if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v3/fixed/fixed_2_tier_${T}_goal_*.csv" \
+              --out-dir merged_v3; then
+              python preprocess.py --csv-dir merged_v3 --out-dir parquet_v3 \
+                --group fixed_2 --tier "$T" --verify 1000
+              rm -f merged_v3/fixed_2_tier_${T}_goal_*.csv
+            else
+              echo "fixed_2 tier $T 없음, 건너뜀"
+            fi
+          done
+          python validate_parquet_v3.py parquet_v3
 
       - name: Download resume checkpoint (fixed_2)
         if: ${{ inputs.resume_run_id != '' }}
@@ -332,7 +370,7 @@ jobs:
           fi
 
           python q1_classifier.py \
-            --parquet-dir parquet \
+            --parquet-dir parquet_v3 \
             --stage fixed_2 \
             "${RESUME_ARGS[@]}" \
             --epochs "${{ inputs.epochs }}" \
@@ -346,9 +384,9 @@ jobs:
         with:
           name: stage3-fixed2-${{ github.run_id }}
           path: |
-            parquet/baseline.parquet
-            parquet/fixed_1.parquet
-            parquet/fixed_2.parquet
+            parquet_v3/baseline_t*.parquet
+            parquet_v3/fixed_1_t*.parquet
+            parquet_v3/fixed_2_t*.parquet
             training_output/checkpoint_stage_fixed_2.pt
             training_output/metrics_fixed_2.json
             training_output/history_fixed_2.csv
@@ -385,10 +423,11 @@ jobs:
 
       - name: Setup files
         run: |
-          mkdir -p parquet training_output
+          mkdir -p parquet_v3 training_output
           echo "=== stage3 artifact 구조 ===" && find stage3 -type f 2>/dev/null || echo "(비어있음)"
-          cp stage3/*.parquet parquet/ 2>/dev/null || cp stage3/parquet/*.parquet parquet/
+          find stage3 -name '*.parquet' -exec cp {} parquet_v3/ \\;
           cp stage3/checkpoint_stage_fixed_2.pt training_output/ 2>/dev/null || cp stage3/training_output/checkpoint_stage_fixed_2.pt training_output/
+          python validate_parquet_v3.py parquet_v3
 
       - name: Download resume checkpoint (mixed)
         if: ${{ inputs.resume_run_id != '' }}
@@ -426,7 +465,7 @@ jobs:
           fi
 
           python q1_classifier.py \
-            --parquet-dir parquet \
+            --parquet-dir parquet_v3 \
             --stage mixed \
             "${RESUME_ARGS[@]}" \
             --epochs "${{ inputs.epochs }}" \
