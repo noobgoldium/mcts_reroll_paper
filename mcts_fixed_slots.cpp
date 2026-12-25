@@ -169,10 +169,18 @@ inline Biscuit reroll_general(const Biscuit& b, bool has_attribute_damage) {
     return nb;
 }
 
-inline Biscuit reroll_light(const Biscuit& b, int pos, bool has_attribute_damage) {
-    Biscuit nb = b;
-    nb[static_cast<size_t>(pos)] = sample_slot(has_attribute_damage);
-    return nb;
+inline float compute_reward(const Biscuit& b, const Goal& goal);
+
+inline Biscuit reroll_light(
+    const Biscuit& b, int pos, bool has_attribute_damage, const Goal& goal)
+{
+    Biscuit candidate = b;
+    candidate[static_cast<size_t>(pos)] = sample_slot(has_attribute_damage);
+
+    // Model save/restore/confirm: never accept a lower-reward state.
+    const float q_before = compute_reward(b, goal);
+    const float q_after = compute_reward(candidate, goal);
+    return (q_after >= q_before) ? candidate : b;
 }
 
 inline float compute_reward(const Biscuit& b, const Goal& goal) {
@@ -200,13 +208,14 @@ inline int count_matched_slots(const std::array<bool, 4>& matched) {
 
 inline bool is_action_legal(
     const Biscuit& biscuit, int bg, int bl, const Goal& goal, int action,
-    bool allow_general)
+    bool allow_general, bool light_session_active)
 {
     if (action < 0 || action >= N_ACTIONS) return false;
     const auto matched = get_matched_slots(biscuit, goal);
     const int matched_count = count_matched_slots(matched);
     if (action == ACTION_STOP) return true;
-    if (action == ACTION_GENERAL) return allow_general && bg >= 1 && matched_count < 2;
+    if (action == ACTION_GENERAL)
+        return allow_general && bg >= 1 && matched_count < 2 && !light_session_active;
     const int pos = action - ACTION_LIGHT_FIRST;
     return bl >= 1 && pos >= 0 && pos < 4 &&
         matched_count > 0 && !matched[static_cast<size_t>(pos)];
@@ -240,6 +249,7 @@ struct Record {
     int biscuit_id = -1;
     int matched_at_switch = -1;
     int bl_remaining_at_switch = -1;
+    int light_session_active = 0;
     float q_stop = -1.0f, q_continue = -1.0f, score = 0.0f;
     uint64_t q_stop_visits = 0, q_continue_visits = 0;
     int q_continue_action = -1;
@@ -335,32 +345,44 @@ struct MCTSTree {
         rec.state_score_mean = n.score_sum * inv;
     }
 
-    inline void apply_action(Biscuit& b, int& bg, int& bl, int action) const {
+    inline void apply_action(
+        Biscuit& b, int& bg, int& bl, int action, bool& light_session_active) const
+    {
         if (action == ACTION_GENERAL) {
             b = reroll_general(b, has_attribute_damage);
             --bg;
         } else if (action >= ACTION_LIGHT_FIRST && action <= ACTION_LIGHT_LAST) {
-            b = reroll_light(b, action - ACTION_LIGHT_FIRST, has_attribute_damage);
+            light_session_active = true;
+            b = reroll_light(
+                b, action - ACTION_LIGHT_FIRST, has_attribute_damage, goal);
             --bl;
         }
+        // A second completed slot automatically commits the run to light dough.
+        if (count_matched_slots(get_matched_slots(b, goal)) >= 2)
+            light_session_active = true;
     }
 
-    float rollout(Biscuit b, int bg, int bl, bool stopped = false) const {
+    float rollout(
+        Biscuit b, int bg, int bl, bool stopped, bool light_session_active) const
+    {
         if (stopped) return compute_reward(b, goal);
+        if (count_matched_slots(get_matched_slots(b, goal)) >= 2)
+            light_session_active = true;
 
         for (int step = 0; step < max_rollout; ++step) {
             std::array<int, 5> legal{};
             int legal_count = 0;
-            if (is_action_legal(b, bg, bl, goal, ACTION_GENERAL, allow_general))
+            if (is_action_legal(
+                    b, bg, bl, goal, ACTION_GENERAL, allow_general, light_session_active))
                 legal[legal_count++] = ACTION_GENERAL;
             for (int a = ACTION_LIGHT_FIRST; a <= ACTION_LIGHT_LAST; ++a)
-                if (is_action_legal(b, bg, bl, goal, a, allow_general))
+                if (is_action_legal(b, bg, bl, goal, a, allow_general, light_session_active))
                     legal[legal_count++] = a;
             if (legal_count == 0) break;
 
             // Rollout policy is deliberately documented as a random-continuation baseline.
             const int action = legal[tl_rng.next_int(legal_count)];
-            apply_action(b, bg, bl, action);
+            apply_action(b, bg, bl, action, light_session_active);
         }
         return compute_reward(b, goal);
     }
@@ -384,13 +406,15 @@ struct MCTSTree {
             path.push_back(idx);
             bool stopped = false;
             bool expanded = false;
+            bool light_session_active =
+                count_matched_slots(get_matched_slots(b, goal)) >= 2;
 
             while (!stopped) {
                 observe_state(idx, b, bg, bl);
                 std::array<int, N_ACTIONS> legal{};
                 int legal_count = 0;
                 for (int a = 0; a < N_ACTIONS; ++a)
-                    if (is_action_legal(b, bg, bl, goal, a, allow_general))
+                    if (is_action_legal(b, bg, bl, goal, a, allow_general, light_session_active))
                         legal[legal_count++] = a;
                 if (legal_count == 0) break;
 
@@ -447,7 +471,7 @@ struct MCTSTree {
 
                 // Crucial: do not store/replay one child biscuit. Resample this
                 // action's outcome on every traversal of this action-history node.
-                apply_action(b, bg, bl, action);
+                apply_action(b, bg, bl, action, light_session_active)
                 idx = child;
 
                 if (expanded) {
@@ -456,13 +480,13 @@ struct MCTSTree {
                 }
             }
 
-            const float reward = rollout(b, bg, bl, stopped);
+            const float reward = rollout(b, bg, bl, stopped, light_session_active);
             backprop(path, reward);
         }
     }
 
     void fill_state_record(Record& rec, const Biscuit& b, int bg, int bl,
-        int depth, int terminal_reason) const
+        int depth, int terminal_reason, bool light_session_active) const
     {
         rec.fixed_slot_mask = fixed_slot_mask;
         rec.progress = goal_progress(b, goal);
@@ -475,6 +499,7 @@ struct MCTSTree {
         rec.bl_spent = initial_bl - bl;
         rec.decision_step = depth;
         rec.terminal_reason = terminal_reason;
+        rec.light_session_active = light_session_active ? 1 : 0;
         for (size_t i = 0; i < b.size(); ++i) {
             const auto& slot = b[i];
             const int tier = get_tier(slot.opt_idx, slot.val);
@@ -502,11 +527,16 @@ struct MCTSTree {
         int idx = 0;
         int switch_matched = -1, switch_bl_remaining = -1;
         auto previous_matched = get_matched_slots(b, goal);
+        bool light_session_active = count_matched_slots(previous_matched) >= 2;
+        if (light_session_active) {
+            switch_matched = count_matched_slots(previous_matched);
+            switch_bl_remaining = bl;
+        }
         int previous_action = -1;
 
         for (int depth = 0; depth < max_depth; ++depth) {
             Record rec;
-            fill_state_record(rec, b, bg, bl, depth, 0);
+            fill_state_record(rec, b, bg, bl, depth, 0, light_session_active);
 
             // A slot is locked while it satisfies its goal entry; record each
             // unmatched-to-matched transition and the action that produced it.
@@ -534,7 +564,7 @@ struct MCTSTree {
             int q_light_count = 0;
 
             for (int a = 0; a < N_ACTIONS; ++a) {
-                if (!is_action_legal(b, bg, bl, goal, a, allow_general)) continue;
+                if (!is_action_legal(b, bg, bl, goal, a, allow_general, light_session_active)) continue;
                 const int ci = node.children[a];
                 rec.legal_mask |= (1 << a);
                 if (ci < 0 || nodes[ci].visits == 0) continue;
@@ -566,31 +596,40 @@ struct MCTSTree {
 
             if (best_action == ACTION_STOP) {
                 Record terminal;
-                fill_state_record(terminal, b, bg, bl, depth + 1, 1);
+                fill_state_record(terminal, b, bg, bl, depth + 1, 1, light_session_active);
                 fill_state_stats(terminal, nodes[idx]);
                 recs.push_back(terminal);
                 break;
             }
 
-            if (best_action >= ACTION_LIGHT_FIRST &&
-                best_action <= ACTION_LIGHT_LAST && switch_matched < 0) {
-                switch_matched = rec.matched_count;
-                switch_bl_remaining = bl;
-            }
+            const bool was_light_session_active = light_session_active;
+            const int matched_before_action = rec.matched_count;
+            const int bl_before_action = bl;
 
             previous_action = best_action;
-            apply_action(b, bg, bl, best_action);
+            apply_action(b, bg, bl, best_action, light_session_active);
+
+            if (!was_light_session_active && light_session_active &&
+                switch_matched < 0) {
+                const bool switched_by_light_action =
+                    best_action >= ACTION_LIGHT_FIRST && best_action <= ACTION_LIGHT_LAST;
+                switch_matched = switched_by_light_action
+                    ? matched_before_action
+                    : count_matched_slots(get_matched_slots(b, goal));
+                switch_bl_remaining = bl_before_action;
+            }
             idx = node.children[best_action];
             if (idx < 0) break;
 
             bool has_legal_continue =
-                is_action_legal(b, bg, bl, goal, ACTION_GENERAL, allow_general);
+                is_action_legal(
+                    b, bg, bl, goal, ACTION_GENERAL, allow_general, light_session_active);
             for (int a = ACTION_LIGHT_FIRST; a <= ACTION_LIGHT_LAST; ++a)
                 has_legal_continue = has_legal_continue ||
-                    is_action_legal(b, bg, bl, goal, a, allow_general);
+                    is_action_legal(b, bg, bl, goal, a, allow_general, light_session_active);
             if (!has_legal_continue) {
                 Record terminal;
-                fill_state_record(terminal, b, bg, bl, depth + 1, 2);
+                fill_state_record(terminal, b, bg, bl, depth + 1, 2, light_session_active);
 
                 // Preserve a match produced by the final light reroll even when
                 // that reroll leaves no legal continuation and ends the path.
@@ -693,7 +732,7 @@ static const std::string CSV_HEADER =
 "opt0_tier,opt1_tier,opt2_tier,opt3_tier,opt4_tier,opt5_tier,"
 "opt6_tier,opt7_tier,opt8_tier,opt9_tier,opt10_tier,opt11_tier,"
 "best_action,best_q,q_general,q_light_avg,"
-"goal_id,resource_tier,biscuit_id,matched_at_switch,bl_remaining_at_switch,"
+"goal_id,resource_tier,biscuit_id,matched_at_switch,bl_remaining_at_switch,light_session_active,"
 "q_stop,q_continue,biscuit_score,matched_count,goal_achieved,"
 "bg_spent,bl_spent,decision_step,terminal_reason,rng_seed,fixed_slot_mask,"
 "state_samples,state_progress_mean,state_matched_mean,state_bg_mean,state_bl_mean,state_score_mean,"
@@ -822,7 +861,7 @@ Q1PolicyResult simulate_q1_policy(
         }
 
         const int pos = candidates[tl_rng.next_int(candidate_count)];
-        b = reroll_light(b, pos, has_attribute_damage);
+        b = reroll_light(b, pos, has_attribute_damage, goal);
         --bl;
         ++result.bl_spent;
         ++result.steps;
@@ -1091,6 +1130,7 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                   << "," << r.goal_id << "," << r.resource_tier
                   << "," << r.biscuit_id << "," << r.matched_at_switch
                   << "," << r.bl_remaining_at_switch
+                  << "," << r.light_session_active
                   << "," << r.q_stop << "," << r.q_continue << "," << r.score
                   << "," << r.matched_count << "," << r.goal_achieved
                   << "," << r.bg_spent << "," << r.bl_spent
