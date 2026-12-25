@@ -32,12 +32,21 @@ def _bootstrap_ci(values: np.ndarray, n_boot: int, rng: np.random.Generator):
 
 
 def _exact_mcnemar_p(a_only: int, b_only: int) -> float:
+    """Two-sided exact binomial tail evaluated in log space (large n safe)."""
     discordant = a_only + b_only
     if discordant == 0:
         return 1.0
-    tail = sum(math.comb(discordant, i) for i in range(min(a_only, b_only) + 1))
-    p = 2.0 * tail / (2 ** discordant)
-    return min(1.0, p)
+    k = min(a_only, b_only)
+    log_terms = [
+        math.lgamma(discordant + 1)
+        - math.lgamma(i + 1)
+        - math.lgamma(discordant - i + 1)
+        - discordant * math.log(2.0)
+        for i in range(k + 1)
+    ]
+    peak = max(log_terms)
+    log_tail = peak + math.log(sum(math.exp(value - peak) for value in log_terms))
+    return min(1.0, math.exp(math.log(2.0) + log_tail))
 
 
 def _read_pairs(paths: list[str]) -> pd.DataFrame:
