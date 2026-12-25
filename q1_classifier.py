@@ -85,6 +85,9 @@ def seed_all(seed: int) -> None:
 
 # ── 데이터 로드 ──────────────────────────────────────────────────────────────
 
+PARQUET_SCHEMA_VERSION = b"3"
+
+
 def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
                            mixed_sample_size: int | None = None):
     """Parquet → numpy memmap 변환. 이미 변환된 경우 재사용.
@@ -123,6 +126,13 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
         source_path = parquet_dir / fname
         if not source_path.exists():
             raise FileNotFoundError(f"Parquet 없음: {source_path}")
+        metadata = pq.ParquetFile(source_path).schema_arrow.metadata or {}
+        if metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION or \\
+                metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"{source_path} is not merged_v3/parquet_v3. "
+                "Rebuild it from merged_v3 using preprocess.py."
+            )
         stat = source_path.stat()
         source_signature.append((fname, stat.st_size, stat.st_mtime_ns))
 
@@ -802,7 +812,7 @@ def train_stage(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--parquet-dir",  type=Path, default=Path("parquet"))
+    parser.add_argument("--parquet-dir",  type=Path, default=Path("parquet_v3"))
     parser.add_argument("--output-dir",   type=Path, default=Path("training_output"))
     parser.add_argument("--stage",        choices=STAGE_ORDER, required=True)
     parser.add_argument("--resume",       default=None, help="이전 단계 체크포인트 경로")
