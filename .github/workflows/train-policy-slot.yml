@@ -1,4 +1,4 @@
-name: Train Slot Policy (Staged, parquet_v3)
+name: Train Slot Policy (Staged, merged_v3 / parquet_v3)
 
 # 슬롯 인지 정책(--arch slot) 학습. 기존 train-policy.yml / checkpoint 는 건드리지 않는다.
 # 입력: Hugging Face 데이터셋 저장소(mcts-csv-merge.yml 이 올린) 의 신규 스키마 CSV.
@@ -11,7 +11,7 @@ on:
       csv_dir:
         description: "CSV를 내려받아 둘 로컬 디렉터리"
         required: true
-        default: "merged_v2"
+        default: "merged_v3"
         type: string
       hf_repo_id:
         description: "merged CSV가 있는 Hugging Face 데이터셋 repo id"
@@ -139,7 +139,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py
       - name: Download previous stage
         uses: actions/download-artifact@v4
         with:
@@ -151,6 +151,7 @@ jobs:
           find prev -path '*/parquet_v3/*.parquet' -exec cp {} parquet_v3/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
+          python validate_parquet_v3.py parquet_v3
       - name: Download + preprocess fixed_1, one tier at a time (disk-bounded)
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
@@ -237,7 +238,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q numpy pandas pyarrow scikit-learn huggingface_hub
       - name: Syntax check
-        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py
+        run: python -m py_compile q1_classifier.py preprocess.py slot_policy.py download_from_hf.py mcts_csv_schema.py validate_parquet_v3.py
       - name: Download previous stage
         uses: actions/download-artifact@v4
         with:
@@ -249,6 +250,7 @@ jobs:
           find prev -path '*/parquet_v3/*.parquet' -exec cp {} parquet_v3/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
+          python validate_parquet_v3.py parquet_v3
       - name: Download + preprocess fixed_2, one tier at a time (disk-bounded)
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
@@ -347,6 +349,7 @@ jobs:
           find prev -path '*/parquet_v3/*.parquet' -exec cp {} parquet_v3/ \;
           find prev -name 'checkpoint_stage_*.pt' -exec cp {} training_output/ \;
           find prev -name 'history_*.csv' -exec cp {} training_output/ \;
+          python validate_parquet_v3.py parquet_v3
       - name: Download resume checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
