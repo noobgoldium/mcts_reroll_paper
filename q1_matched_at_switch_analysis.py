@@ -23,6 +23,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from analysis_io import write_analysis_csv
+
 REQUIRED = [
     "biscuit_id", "resource_tier", "goal_id", "decision_step",
     "matched_at_switch", "goal_achieved",
@@ -80,7 +82,7 @@ BOOT_BATCH = 200      # 한 번에 만드는 재표본 수 (메모리 제한)
 
 def bootstrap_ci(values: np.ndarray, n_boot: int, rng: np.random.Generator):
     values = values[np.isfinite(values)]
-    if values.size < 2:
+    if values.size < 2 or n_boot <= 0:
         return np.nan, np.nan
     if values.size > BOOT_MAX_N:
         mean = values.mean()
@@ -131,6 +133,7 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "resource_tier": int(tier),
                 "goal_id": int(goal),
                 "matched_at_switch": int(mas),
+                "comparison_group": f"switch_{int(mas)}",
                 "group_label": label(int(mas)),
                 "biscuit_count": len(part),
                 "biscuit_pct": round(len(part) / total * 100, 1),
@@ -182,7 +185,10 @@ def main():
     biscuits = load_biscuit_records(args.csv_dir)
     summary = analyze(biscuits, args.bootstrap, args.seed)
 
-    summary.to_csv(args.output, index=False)
+    write_analysis_csv(
+        summary, args.output, "q1",
+        sort_by=["goal_id", "resource_tier", "comparison_group"],
+    )
     print(f"\n저장: {args.output}")
     print(summary.to_string(index=False))
     print_verdict(summary)

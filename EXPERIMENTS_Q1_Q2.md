@@ -104,3 +104,30 @@ python q2_regression.py \
 ## 검증 범위와 실제 연구 데이터 구분
 
 CI에서는 Q1의 paired output과 재실행 결정론성, Q1 통계 분석, Q2 회귀/cluster bootstrap을 소규모 표본과 합성 데이터로 검증한다. 합성 Q2 데이터에서 얻은 수치는 분석 코드 검증용일 뿐, 연구 결과로 인용하면 안 된다. 실제 Q1/Q2 결과는 실험용 전체 CSV 생성 후 산출해야 한다.
+
+
+## Q1/Q2 분석 CSV 계약 및 그래프 규약 (schema v2)
+
+분석 결과 CSV는 `analysis_io.py`의 공통 writer를 사용한다.
+
+- 모든 Q1/Q2 요약 CSV는 `schema_version=2`를 첫 번째 컬럼으로 기록한다.
+- 파일은 UTF-8 CSV, 헤더 포함, pandas index 미포함, 소수점 출력은 유효숫자 10자리로 통일한다.
+- plot_results.py는 필수 열, 값 범위, 그룹 키의 중복 여부를 확인한 뒤 그림을 만든다. 잘못된 입력을 조용히 합치지 않고 오류로 중단한다.
+
+### Q1 그룹 식별
+
+- 관측 경로 분석은 `comparison_group=switch_1/switch_2`를 사용한다. 이 그룹은 실제 `matched_at_switch` 관측값에서 만들어진다.
+- fixed 분석은 `comparison_group=fixed_1/fixed_2`를 사용한다. 이 그룹은 입력 파일 계열로 결정한다. 실제 전환 시점 `matched_at_switch`가 초기 fixed 슬롯 수와 달라질 수 있으므로 진단값으로만 보존하며 실험군을 재분류하지 않는다.
+- 그래프의 집계 키는 `goal_id × resource_tier × comparison_group`이다. 같은 키가 두 번 나오면 그래프를 그리지 않고 오류를 낸다.
+- fixed_1/fixed_2는 서로 다른 실행에서 생성한 독립 코호트이므로 paired sample로 해석하지 않는다.
+
+### Q2 그룹 식별 및 표시
+
+- 곡선 집계 키에 `source`를 포함한다. 값은 `general`, `fixed_1`, `fixed_2`이며 서로 다른 실험 결과를 하나의 선으로 합치지 않는다.
+- Q2 curve CSV의 기본 키는 `source × resource_tier × goal_id × n_light_remaining`이다. 슬롯별 곡선은 여기에 `slot`을 추가한다.
+- 구버전 CSV에 `source`가 없으면 읽기 호환을 위해 `combined_legacy`로 표시한다. 이 결과를 특정 실험군의 순수 결과로 간주하지 않는다.
+- 그래프는 관측된 잔여 자원 지점과 episode-bootstrap 95% CI를 점/오차 막대로 표시한다. 서로 멀리 떨어진 관측 지점을 선으로 연결해 관측되지 않은 구간까지 연속 추세처럼 보이게 하지 않는다.
+- 색상은 자원 tier, 마커 모양은 source, 마커 채움 여부는 최소 episode 수 충족 여부를 나타낸다.
+- CSV의 `mean_feynman_reference`가 `sqrt(n)/(sqrt(n)+1)`과 일치하는지 plot 단계에서 검증한다.
+
+CI 검증은 합성 데이터로 스키마 호환성, 실험군 분리, 중복 키 차단, 기준선 일관성 및 PNG 생성 여부를 검사한다. 합성 데이터는 연구 결과가 아니다.
