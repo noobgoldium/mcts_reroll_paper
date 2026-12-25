@@ -44,4 +44,4 @@ jobs:
         run: |
           python -m py_compile analysis_io.py plot_results.py q1_matched_at_switch_analysis.py q1_fixed_policy_analysis.py q2_regression.py
       - name: Run Q1/Q2 contract and plotting tests
-        run: pytest -q tests/test_q1_q2_analysis_contract.py
+        run: PYTHONPATH=. pytest -q tests/test_q1_q2_analysis_contract.py
