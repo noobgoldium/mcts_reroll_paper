@@ -22,6 +22,11 @@ Q2_REQUIRED = {
     "episodes", "events", "mean_slot_score_ratio", "score_ci95_low",
     "score_ci95_high", "mean_feynman_reference", "meets_min_episodes",
 }
+Q2_EVENT_REQUIRED = {
+    "source", "episode_id", "resource_tier", "goal_id", "biscuit_id",
+    "slot", "x_light_spent", "n_light_remaining", "slot_score_ratio",
+    "feynman_reference",
+}
 
 
 def feynman_threshold(n):
@@ -181,3 +186,22 @@ def write_analysis_csv(
         out = out.sort_values(list(sort_by), kind="stable")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(path, index=False, float_format="%.10g", lineterminator="\n")
+
+
+def write_event_csv(
+    df: pd.DataFrame,
+    path: str | Path,
+    sort_by: Iterable[str] | None = None,
+) -> None:
+    """Write the long-form Q2 event table using the same v2 CSV conventions."""
+    _require_columns(df, Q2_EVENT_REQUIRED, "Q2 event output", str(path))
+    out = df.copy()
+    out["schema_version"] = SCHEMA_VERSION
+    out = out[["schema_version"] + [column for column in out.columns if column != "schema_version"]]
+    if sort_by:
+        missing = set(sort_by) - set(out.columns)
+        if missing:
+            raise ValueError(f"{path}: sort columns missing: {sorted(missing)}")
+        out = out.sort_values(list(sort_by), kind="stable")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(path, index=False, float_format="%.10g", lineterminator="\\n")
