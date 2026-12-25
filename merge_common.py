@@ -23,6 +23,8 @@ import math
 import os
 from pathlib import Path
 
+from mcts_csv_schema import validate_header as validate_mcts_header, validate_mcts_row
+
 # New columns appended by the engines (after slot3_match_score), in this order.
 ACTION_STAT_COLUMNS = [
     "q_light_0", "q_light_1", "q_light_2", "q_light_3",
@@ -103,6 +105,7 @@ def merge_chunk_files(
     goal: int,
     chunk_size: int,
     expected_header: list[str] | None,
+    schema_kind: str,
     validator: ChunkValidator | None = None,
 ) -> tuple[int, list[str]]:
     """Validate ``chunk_paths`` (``(chunk_index, path)`` pairs) and merge to ``output``.
@@ -130,6 +133,10 @@ def merge_chunk_files(
                     if not header:
                         raise SystemExit(f"CSV has no header: {path}")
                     header = list(header)
+                    try:
+                        validate_mcts_header(header, schema_kind, str(path))
+                    except ValueError as exc:
+                        raise SystemExit(str(exc)) from exc
 
                     if expected_header is None:
                         expected_header = header
@@ -165,6 +172,10 @@ def merge_chunk_files(
                             )
                         if has_stats:
                             check_action_stat_row(row, path, has_decision_cols)
+                            try:
+                                validate_mcts_row(row, schema_kind, path, reader.line_num + 1)
+                            except ValueError as exc:
+                                raise SystemExit(str(exc)) from exc
                         validator.on_row(row, path)
 
                         # Preserve every observation, including repeated decision keys.
