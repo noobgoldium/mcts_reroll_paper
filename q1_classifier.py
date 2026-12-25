@@ -127,8 +127,10 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
         if not source_path.exists():
             raise FileNotFoundError(f"Parquet 없음: {source_path}")
         metadata = pq.ParquetFile(source_path).schema_arrow.metadata or {}
-        if metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION or \\
-                metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION:
+        if (
+            metadata.get(b"mcts_csv_schema_version") != PARQUET_SCHEMA_VERSION
+            or metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION
+        ):
             raise RuntimeError(
                 f"{source_path} is not merged_v3/parquet_v3. "
                 "Rebuild it from merged_v3 using preprocess.py."
