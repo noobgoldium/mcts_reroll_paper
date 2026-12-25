@@ -1,9 +1,10 @@
-name: Compile MCTS Session Fix
+name: Compile MCTS Session Fix (merged_v3 branch)
 
 on:
   push:
     branches:
       - fix/mcts-light-session-lock
+      - fix/merged-v3-end-to-end-compat
     paths:
       - 'mcts_engine.cpp'
       - 'mcts_fixed_slots.cpp'
