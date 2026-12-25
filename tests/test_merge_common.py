@@ -172,6 +172,7 @@ class MergedV3MergeTests(unittest.TestCase):
             reader = csv.DictReader(handle)
             rows = list(reader)
             header = [name for name in reader.fieldnames if name != "light_session_active"]
+        rows = [{key: value for key, value in row.items() if key in header} for row in rows]
         write_csv(path, header, rows)
         result = run("merge_mcts_chunks.py", self.src, self.dst)
         self.assert_fails_cleanly(result, "header mismatch")
@@ -199,7 +200,7 @@ class MergedV3MergeTests(unittest.TestCase):
         rows[0]["fixed_slot_mask"] = "3"
         write_csv(path, header, rows)
         result = run("merge_fixed_slot_chunks.py", self.src, self.dst)
-        self.assert_fails_cleanly(result, "success mask")
+        self.assert_fails_cleanly(result, "matched count/mask")
 
     def test_failed_merge_keeps_previous_output(self):
         make_general(self.src)
@@ -211,7 +212,8 @@ class MergedV3MergeTests(unittest.TestCase):
         with path.open(newline="", encoding="utf-8") as handle:
             reader = csv.DictReader(handle)
             header, rows = reader.fieldnames, list(reader)
-        write_csv(path, header, rows[:-1])
+        rows = [row for row in rows if row["biscuit_id"] != "3"]
+        write_csv(path, header, rows)
         result = run("merge_mcts_chunks.py", self.src, self.dst)
         self.assert_fails_cleanly(result, "incomplete")
         self.assertEqual(output.read_bytes(), before)
