@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Paired Q1-A/Q1-B analysis for merged_v3/q1_compare CSV files."""
+from __future__ import annotations
+
+import argparse
+import csv
+import glob
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from analysis_io import write_analysis_csv
+from mcts_csv_schema import validate_csv_file
+
+
+def _bootstrap_ci(values: np.ndarray, n_boot: int, rng: np.random.Generator):
+    values = np.asarray(values, dtype=float)
+    values = values[np.isfinite(values)]
+    if values.size < 2 or n_boot <= 0:
+        return np.nan, np.nan
+    means = np.empty(n_boot, dtype=float)
+    batch = 200
+    cursor = 0
+    while cursor < n_boot:
+        size = min(batch, n_boot - cursor)
+        index = rng.integers(0, values.size, size=(size, values.size))
+        means[cursor:cursor + size] = values[index].mean(axis=1)
+        cursor += size
+    return tuple(float(v) for v in np.quantile(means, [0.025, 0.975]))
+
+
+def _exact_mcnemar_p(a_only: int, b_only: int) -> float:
+    discordant = a_only + b_only
+    if discordant == 0:
+        return 1.0
+    tail = sum(math.comb(discordant, i) for i in range(min(a_only, b_only) + 1))
+    p = 2.0 * tail / (2 ** discordant)
+    return min(1.0, p)
+
+
+def _read_pairs(paths: list[str]) -> pd.DataFrame:
+    if not paths:
+        raise FileNotFoundError("No Q1 paired CSV files found")
+    frames = []
+    initial_fields = [
+        "initial_seed", "initial_matched", "bg_initial", "bl_initial",
+        *[
+            name
+            for slot in range(4)
+            for name in (f"initial_opt{slot}", f"initial_val{slot}")
+        ],
+    ]
+    for path in sorted(paths):
+        validate_csv_file(path, "q1_compare", check_rows=True)
+        frame = pd.read_csv(path)
+        frames.append(frame)
+    raw = pd.concat(frames, ignore_index=True)
+    key = ["resource_tier", "goal_id", "biscuit_id", "policy"]
+    if raw.duplicated(key).any():
+        sample = raw.loc[raw.duplicated(key, keep=False), key].head(5).to_dict("records")
+        raise ValueError(f"duplicate Q1 policy rows across files: {sample}")
+
+    groups = []
+    for (tier, goal, biscuit_id), pair in raw.groupby(
+        ["resource_tier", "goal_id", "biscuit_id"], sort=True
+    ):
+        policies = set(pair["policy"].astype(str))
+        if policies != {"Q1-A", "Q1-B"} or len(pair) != 2:
+            raise ValueError(
+                f"incomplete Q1 pair tier={tier}, goal={goal}, biscuit_id={biscuit_id}: {policies}"
+            )
+        a = pair.loc[pair["policy"] == "Q1-A"].iloc[0]
+        b = pair.loc[pair["policy"] == "Q1-B"].iloc[0]
+        for field in initial_fields:
+            if str(a[field]) != str(b[field]):
+                raise ValueError(
+                    f"paired initial state mismatch tier={tier}, goal={goal}, "
+                    f"biscuit_id={biscuit_id}, field={field}"
+                )
+        groups.append({
+            "resource_tier": int(tier),
+            "goal_id": int(goal),
+            "biscuit_id": int(biscuit_id),
+            "success_a": float(a["goal_achieved"]),
+            "success_b": float(b["goal_achieved"]),
+            "bg_spent_a": float(a["bg_spent"]),
+            "bg_spent_b": float(b["bg_spent"]),
+            "bl_spent_a": float(a["bl_spent"]),
+            "bl_spent_b": float(b["bl_spent"]),
+            "final_score_a": float(a["final_score"]),
+            "final_score_b": float(b["final_score"]),
+            "switch_matched_a": int(a["switch_matched"]),
+            "switch_matched_b": int(b["switch_matched"]),
+            "switch_reason_a": int(a["switch_reason"]),
+            "switch_reason_b": int(b["switch_reason"]),
+            "terminal_reason_a": int(a["terminal_reason"]),
+            "terminal_reason_b": int(b["terminal_reason"]),
+        })
+    result = pd.DataFrame(groups)
+    if result.empty:
+        raise RuntimeError("No complete Q1 pairs found")
+    return result
+
+
+def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
+    rng = np.random.default_rng(seed)
+    summary_rows = []
+    paired_rows = []
+    for (tier, goal), group in pairs.groupby(["resource_tier", "goal_id"], sort=True):
+        for group_name, suffix in (("switch_1", "a"), ("switch_2", "b")):
+            success = group[f"success_{suffix}"].to_numpy(dtype=float)
+            bg = group[f"bg_spent_{suffix}"].to_numpy(dtype=float)
+            bl = group[f"bl_spent_{suffix}"].to_numpy(dtype=float)
+            score = group[f"final_score_{suffix}"].to_numpy(dtype=float)
+            sr_lo, sr_hi = _bootstrap_ci(success, n_boot, rng)
+            bg_lo, bg_hi = _bootstrap_ci(bg, n_boot, rng)
+            bl_lo, bl_hi = _bootstrap_ci(bl, n_boot, rng)
+            summary_rows.append({
+                "resource_tier": int(tier),
+                "goal_id": int(goal),
+                "comparison_group": group_name,
+                "group_label": "Q1-A: switch after 1 matched" if suffix == "a"
+                               else "Q1-B: switch after 2 matched",
+                "biscuit_count": int(len(group)),
+                "biscuit_pct": 100.0,
+                "success_rate": float(success.mean()),
+                "success_ci95_low": sr_lo,
+                "success_ci95_high": sr_hi,
+                "bg_spent_mean": float(bg.mean()),
+                "bg_spent_ci95_low": bg_lo,
+                "bg_spent_ci95_high": bg_hi,
+                "bl_spent_mean": float(bl.mean()),
+                "bl_spent_ci95_low": bl_lo,
+                "bl_spent_ci95_high": bl_hi,
+                "score_mean": float(score.mean()),
+            })
+
+        diff = group["success_b"].to_numpy(dtype=float) - group["success_a"].to_numpy(dtype=float)
+        diff_lo, diff_hi = _bootstrap_ci(diff, n_boot, rng)
+        a_only = int(((group["success_a"] == 1) & (group["success_b"] == 0)).sum())
+        b_only = int(((group["success_a"] == 0) & (group["success_b"] == 1)).sum())
+        paired_rows.append({
+            "schema_version": 1,
+            "resource_tier": int(tier),
+            "goal_id": int(goal),
+            "n_pairs": int(len(group)),
+            "success_rate_a": float(group["success_a"].mean()),
+            "success_rate_b": float(group["success_b"].mean()),
+            "paired_success_difference_b_minus_a": float(diff.mean()),
+            "difference_ci95_low": diff_lo,
+            "difference_ci95_high": diff_hi,
+            "a_only_successes": a_only,
+            "b_only_successes": b_only,
+            "mcnemar_exact_p": _exact_mcnemar_p(a_only, b_only),
+            "mean_bg_spent_difference_b_minus_a": float(
+                (group["bg_spent_b"] - group["bg_spent_a"]).mean()
+            ),
+            "mean_bl_spent_difference_b_minus_a": float(
+                (group["bl_spent_b"] - group["bl_spent_a"]).mean()
+            ),
+            "mean_final_score_difference_b_minus_a": float(
+                (group["final_score_b"] - group["final_score_a"]).mean()
+            ),
+        })
+    return pd.DataFrame(summary_rows), pd.DataFrame(paired_rows)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("csv", nargs="*", help="paired Q1 merged CSV files")
+    ap.add_argument("--csv-dir", default=None, help="directory containing q1_policy_tier_*_merged.csv")
+    ap.add_argument("--output-prefix", default="out/q1_paired")
+    ap.add_argument("--bootstrap", type=int, default=10000)
+    ap.add_argument("--seed", type=int, default=42)
+    args = ap.parse_args()
+    if args.bootstrap < 0:
+        ap.error("--bootstrap must be >= 0")
+    paths = list(args.csv)
+    if args.csv_dir:
+        paths.extend(glob.glob(str(Path(args.csv_dir) / "q1_policy_tier_*_merged.csv")))
+    pairs = _read_pairs(paths)
+    summary, paired = analyze_pairs(pairs, args.bootstrap, args.seed)
+    prefix = Path(args.output_prefix)
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    summary_path = Path(f"{prefix}_summary.csv")
+    paired_path = Path(f"{prefix}_paired_difference.csv")
+    write_analysis_csv(
+        summary, summary_path, "q1",
+        sort_by=["goal_id", "resource_tier", "comparison_group"],
+    )
+    paired.to_csv(paired_path, index=False, float_format="%.10g", lineterminator="\n")
+    print(f"Pairs: {len(pairs):,}")
+    print(f"Summary: {summary_path}")
+    print(f"Paired differences: {paired_path}")
+    print(paired.to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()
