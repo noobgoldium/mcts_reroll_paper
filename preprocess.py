@@ -23,7 +23,7 @@ merged_v3/ 폴더의 v3 CSV를 읽어 parquet_v3/ 폴더에 그룹별로 저장�
 레거시 CSV(새 11열 없음)는 visits/legal_mask 를 상태·기존 열에서 유도한다.
 
 Usage:
-  python preprocess.py --csv-dir merged --out-dir parquet_v2 [--group baseline] [--verify 1000]
+  python preprocess.py --csv-dir merged_v3 --out-dir parquet_v3 [--group baseline] [--tier 0] [--verify 1000]
 """
 import argparse
 import glob
