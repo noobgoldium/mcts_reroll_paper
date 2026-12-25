@@ -46,27 +46,61 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install numpy pandas matplotlib huggingface_hub
 
-      - name: Download merged CSVs from Hugging Face
+      - name: Download + analyze, one tier at a time (disk-bounded; 전체 58GB 통짜 다운로드 금지)
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
-          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-            --pattern "merged_v2/general/biscuit_tier_*_goal_*_merged.csv" \
-            --out-dir merged
-          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-            --pattern "merged_v2/fixed/fixed_1_tier_*_goal_*.csv" \
-            --out-dir fixed
-          python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-            --pattern "merged_v2/fixed/fixed_2_tier_*_goal_*.csv" \
-            --out-dir fixed
+          set -e
+          mkdir -p merged fixed out/tiers
+          for T in 0 1 2 3 4; do
+            echo "=== tier $T ==="
+            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v2/general/biscuit_tier_${T}_goal_*_merged.csv" \
+              --out-dir merged || { echo "general tier $T 없음, 건너뜀"; continue; }
+            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v2/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
+              || echo "fixed_1 tier $T 없음"
+            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v2/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
+              || echo "fixed_2 tier $T 없음"
 
-      - name: Run Q2 slot event analysis
+            python q2_regression.py \
+              --csv-dir merged \
+              --fixed-dir fixed \
+              --bootstrap "${{ inputs.bootstrap }}" \
+              --min-episodes-per-point "${{ inputs.min_episodes_per_point }}" \
+              --output-prefix "out/tiers/${{ inputs.output_prefix }}_t${T}"
+
+            rm -f merged/biscuit_tier_${T}_goal_*_merged.csv
+            rm -f fixed/fixed_*_tier_${T}_goal_*.csv
+          done
+
+      - name: Combine per-tier curves
         run: |
-          python q2_regression.py \
-            --csv-dir merged \
-            --fixed-dir fixed \
-            --bootstrap "${{ inputs.bootstrap }}" \
-            --min-episodes-per-point "${{ inputs.min_episodes_per_point }}" \
-            --output-prefix "out/${{ inputs.output_prefix }}"
+          python - <<'PYEOF'
+          import glob
+          import pandas as pd
+
+          PREFIX = "${{ inputs.output_prefix }}"
+
+          def combine(suffix):
+              files = sorted(glob.glob(f"out/tiers/{PREFIX}_t*_{suffix}.csv"))
+              if not files:
+                  print(f"없음: {suffix}")
+                  return
+              pd.concat([pd.read_csv(f) for f in files], ignore_index=True).to_csv(
+                  f"out/{PREFIX}_{suffix}.csv", index=False
+              )
+              print(f"{suffix}: {len(files)}개 tier 결합")
+
+          for suffix in (
+              "slot_events",
+              "curve_by_spent",
+              "curve_by_spent_and_slot",
+              "curve_by_remaining",
+              "curve_by_remaining_and_slot",
+          ):
+              combine(suffix)
+          PYEOF
 
       - name: Plot Q2 results
         run: |
