@@ -23,6 +23,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from mcts_csv_schema import validate_header as validate_mcts_header
+
 from analysis_io import write_analysis_csv
 
 REQUIRED = [
@@ -32,7 +34,7 @@ REQUIRED = [
 ]
 
 
-def aggregate_file(path: str) -> pd.DataFrame:
+def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     """한 CSV(tier x goal)를 biscuit 단위 결과 1행으로 축약한다.
 
     각 행의 bg_spent/bl_spent/biscuit_score/goal_achieved는 그 결정 시점의 '현재 값'이다.
@@ -41,6 +43,7 @@ def aggregate_file(path: str) -> pd.DataFrame:
     행 순서에 의존하지 않도록 decision_step 으로 선택한다.
     """
     header = pd.read_csv(path, nrows=0).columns.tolist()
+    validate_mcts_header(header, schema_kind, path)
     missing = set(REQUIRED) - set(header)
     if missing:
         raise ValueError(f"{path}: 필수 컬럼 누락 {sorted(missing)}")
