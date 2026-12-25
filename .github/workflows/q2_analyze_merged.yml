@@ -1,4 +1,4 @@
-name: Q2 Analysis (Merged LFS Data)
+name: Q2 Analysis (merged_v3)
 
 on:
   workflow_dispatch:
