@@ -826,7 +826,7 @@ def main():
                         help="mixed 단계: 파일당 최대 샘플 행 수 (기본: 제한 없음)")
     parser.add_argument("--arch", choices=["mlp", "slot"], default="mlp",
                         help="mlp: 기존 전역 특성 MLP(기본, 기존 체크포인트 호환). "
-                             "slot: 슬롯 인식 모델 + Q 보조 헤드 (parquet_v2 필요, slot_policy.py)")
+                             "slot: 슬롯 인식 모델 + Q 보조 헤드 (parquet_v3 필요, slot_policy.py)")
     parser.add_argument("--sample-per-file", type=int, default=None,
                         help="[slot] 모든 stage: parquet 파일당 최대 사용 행 수 (디스크/메모리 제한용)")
     parser.add_argument("--q-weight", type=float, default=0.3, help="[slot] Q 보조 손실 가중치")
