@@ -2,7 +2,7 @@
 """
 CSV → Parquet 전처리 (슬롯 상태 + 행동별 MCTS 가치 보존).
 
-merged/ 폴더의 CSV를 읽어 parquet_v2/ 폴더에 그룹별로 저장한다.
+merged_v3/ 폴더의 v3 CSV를 읽어 parquet_v3/ 폴더에 그룹별로 저장한다.
 
 출력 파일:
   <out-dir>/baseline.parquet   — biscuit_tier_*_goal_*_merged.csv
@@ -35,9 +35,9 @@ import numpy as np
 import pandas as pd
 
 # ── 컬럼 정의 ────────────────────────────────────────────────────────────────
-F32, U8, U16, U32, I8, I16, I64 = "f32", "u8", "u16", "u32", "i8", "i16", "i64"
+F32, U8, U16, U32, I8, I16, I32, I64 = "f32", "u8", "u16", "u32", "i8", "i16", "i32", "i64"
 NP = {F32: "float32", U8: "uint8", U16: "uint16", U32: "uint32",
-      I8: "int8", I16: "int16", I64: "int64"}
+      I8: "int8", I16: "int16", I32: "int32", I64: "int64"}
 
 CONTINUOUS = [
     "state_progress_mean", "state_matched_mean", "state_bg_mean",
@@ -67,9 +67,10 @@ SPEC: list[tuple[str, str]] = (
     + [(c, U32) for c in V_COLS] + [("legal_mask", U8)]
     + [(f"slot{s}_{k}", t) for s in range(4)
        for k, t in (("match_event", U8), ("match_action", I8),
-                    ("match_step", I16), ("match_score", F32))]
+                    ("match_x", I16), ("match_step", I16), ("match_score", F32))]
     + [("matched_count", U8), ("goal_achieved", U8), ("bg_spent", U32),
        ("bl_spent", U32), ("decision_step", U16), ("matched_at_switch", I8),
+       ("bl_remaining_at_switch", I32), ("light_session_active", U8),
        ("fixed_slot_mask", U8)]
 )
 SPEC_NAMES = [n for n, _ in SPEC]
@@ -87,8 +88,11 @@ VIOLATION_LIMIT = 0.001   # 새 스키마 행 중 비정상 행동 비율 허용
 def arrow_schema():
     import pyarrow as pa
     amap = {F32: pa.float32(), U8: pa.uint8(), U16: pa.uint16(), U32: pa.uint32(),
-            I8: pa.int8(), I16: pa.int16(), I64: pa.int64()}
-    return pa.schema([(n, amap[t]) for n, t in SPEC])
+            I8: pa.int8(), I16: pa.int16(), I32: pa.int32(), I64: pa.int64()}
+    return pa.schema(
+        [(n, amap[t]) for n, t in SPEC],
+        metadata={b"mcts_csv_schema_version": b"3", b"parquet_schema_version": b"3"},
+    )
 
 
 def needed_columns(header: list[str]) -> list[str]:
@@ -107,7 +111,8 @@ def _col(df: pd.DataFrame, name: str, default: float) -> np.ndarray:
 def _int(df: pd.DataFrame, name: str, kind: str, default: float | None = None) -> np.ndarray:
     if default is None:
         default = -1 if (name.endswith(("match_action", "match_step"))
-                         or name == "matched_at_switch") else 0
+                         or name in ("matched_at_switch", "bl_remaining_at_switch")
+                         or name.endswith("_match_x")) else 0
     arr = _col(df, name, default)
     arr = np.where(np.isfinite(arr), arr, default)
     info = np.iinfo(NP[kind])
@@ -208,7 +213,7 @@ def transform(df: pd.DataFrame) -> tuple[dict, dict]:
 
 
 def convert_group(csv_dir: str, pattern: str, out_path: Path,
-                  chunksize: int) -> tuple[int, dict]:
+                  chunksize: int, kind: str) -> tuple[int, dict]:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -226,9 +231,11 @@ def convert_group(csv_dir: str, pattern: str, out_path: Path,
     with pq.ParquetWriter(str(out_path), schema, compression="snappy") as writer:
         for i, path in enumerate(files, 1):
             header = pd.read_csv(path, nrows=0).columns.tolist()
+            from mcts_csv_schema import validate_header
+            validate_header(header, kind, str(path))
             missing = set(REQUIRED) - set(header)
             if missing:
-                raise ValueError(f"{path}: 필수 컬럼 누락 {sorted(missing)}")
+                raise ValueError(f"{path}: 필수 학습 컬럼 누락 {sorted(missing)}")
             usecols = needed_columns(header)
             for chunk in pd.read_csv(path, usecols=usecols, dtype="float64",
                                      chunksize=chunksize):
@@ -314,8 +321,8 @@ def verify_group(csv_dir: str, pattern: str, out_path: Path, n_check: int,
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--csv-dir", default="merged")
-    parser.add_argument("--out-dir", default="parquet_v2")
+    parser.add_argument("--csv-dir", default="merged_v3")
+    parser.add_argument("--out-dir", default="parquet_v3")
     parser.add_argument("--chunksize", type=int, default=100_000)
     parser.add_argument("--group", choices=list(GROUPS.keys()),
                         default=None, help="변환할 그룹 1개만 지정 (기본: 전체)")
@@ -338,7 +345,8 @@ def main():
             out_name = f"{name}.parquet"
         print(f"\n[{name}] {pattern}")
         out_path = Path(args.out_dir) / out_name
-        n, _ = convert_group(args.csv_dir, pattern, out_path, args.chunksize)
+        kind = "general" if name == "baseline" else "fixed"
+        n, _ = convert_group(args.csv_dir, pattern, out_path, args.chunksize, kind)
         if n and args.verify > 0:
             verify_group(args.csv_dir, pattern, out_path, args.verify)
         total += n
