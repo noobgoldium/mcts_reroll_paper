@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""slot_policy.py 불변식 테스트 (합성 parquet_v2 사용, LFS/엔진 불필요).
+"""slot_policy.py 불변식 테스트 (합성 parquet_v3 사용, LFS/엔진 불필요).
 
   python tests/test_slot_policy.py
 """
@@ -162,7 +162,7 @@ class SlotPolicyTests(unittest.TestCase):
 
     def test_v1_parquet_is_rejected(self):
         make_parquet(self.tmp / "v1" / "baseline_t0.parquet", n_biscuits=20, drop=["slot0_opt_idx", "q_light_0"])
-        with self.assertRaisesRegex(RuntimeError, "parquet_v2"):
+        with self.assertRaisesRegex(RuntimeError, "merged_v3/parquet_v3"):
             S.load_slot_dataset(self.tmp / "v1", "baseline", self.tmp / "cache_v1")
 
     # ---- 학습 파이프라인 -----------------------------------------------------
