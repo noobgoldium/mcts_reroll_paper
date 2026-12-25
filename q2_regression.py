@@ -130,36 +130,56 @@ def _extract_events(df, source_file, offset):
     return frames, general, invalid
 
 
-def load_slot_events(csv_dir):
-    files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*_goal_*_merged.csv")))
-    if not files:
-        # chunk 단위 CSV (merged 전) fallback
-        files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*.csv")))
-    if not files:
-        raise FileNotFoundError(
-            f"CSV 없음: {csv_dir}/biscuit_tier_*_goal_*_merged.csv "
-            f"또는 {csv_dir}/biscuit_tier_*.csv"
-        )
+def _default_sources(csv_dir):
+    """일반(baseline) 데이터만 쓰는 기존 기본 동작 (하위 호환)."""
+    return [(csv_dir, "biscuit_tier_*_goal_*_merged.csv", "general")]
+
+
+def load_slot_events(sources):
+    """sources: [(csv_dir, filename_glob, source_label), ...].
+
+    source_label 은 general/fixed_1/fixed_2 처럼 생성 실험을 구분하는 태그다.
+    서로 다른 실험이 같은 (tier, goal, biscuit_id, rng_seed) 조합을 독립적으로
+    재사용할 수 있으므로, episode_id에 source_label을 포함해 에피소드가
+    실험 간에 잘못 합쳐지는 일을 막는다.
+    """
+    if isinstance(sources, str):
+        sources = _default_sources(sources)
 
     expected = _required_columns()
     usecols = sorted(expected)
     frames, general_events, invalid_light_events, total_rows = [], 0, [], 0
-    # 파일(tier x goal) 단위로 이벤트만 추출한다: 전체 행을 메모리에 모으지 않는다.
-    for path in files:
-        header = pd.read_csv(path, nrows=0).columns
-        missing = sorted(expected - set(header))
-        if missing:
-            raise ValueError(
-                f"{path}: Q2 슬롯 이벤트 컬럼 누락: {missing}. "
-                "새 86열 엔진으로 CSV를 다시 생성해야 합니다."
-            )
-        frame = pd.read_csv(path, usecols=usecols)
-        fr, gen, bad = _extract_events(frame, os.path.basename(path), 0)
-        frames += fr
-        general_events += gen
-        invalid_light_events += [(f"{os.path.basename(path)}:{r}", s, w) for r, s, w in bad]
-        total_rows += len(frame)
-        del frame
+    per_source_files = {}
+    for csv_dir, pattern, source_label in sources:
+        files = sorted(glob.glob(os.path.join(csv_dir, pattern)))
+        if not files and source_label == "general":
+            # chunk 단위 CSV (merged 전) fallback — general 소스에만 적용.
+            files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*.csv")))
+        per_source_files[source_label] = len(files)
+        # 파일(tier x goal) 단위로 이벤트만 추출한다: 전체 행을 메모리에 모으지 않는다.
+        for path in files:
+            header = pd.read_csv(path, nrows=0).columns
+            missing = sorted(expected - set(header))
+            if missing:
+                raise ValueError(
+                    f"{path}: Q2 슬롯 이벤트 컬럼 누락: {missing}. "
+                    "새 86열 엔진으로 CSV를 다시 생성해야 합니다."
+                )
+            frame = pd.read_csv(path, usecols=usecols)
+            fr, gen, bad = _extract_events(frame, os.path.basename(path), 0)
+            for f in fr:
+                f["source"] = source_label
+            frames += fr
+            general_events += gen
+            invalid_light_events += [
+                (f"{source_label}:{os.path.basename(path)}:{r}", s, w) for r, s, w in bad
+            ]
+            total_rows += len(frame)
+            del frame
+
+    if not any(per_source_files.values()):
+        wanted = ", ".join(f"{d}/{p} ({lbl})" for d, p, lbl in sources)
+        raise FileNotFoundError(f"CSV 없음: {wanted}")
 
     if invalid_light_events:
         preview = invalid_light_events[:10]
@@ -176,12 +196,14 @@ def load_slot_events(csv_dir):
         )
 
     events["episode_id"] = (
-        events["resource_tier"].astype(str) + ":"
+        events["source"].astype(str) + ":"
+        + events["resource_tier"].astype(str) + ":"
         + events["goal_id"].astype(str) + ":"
         + events["biscuit_id"].astype(str) + ":"
         + events["rng_seed"].astype(str)
     )
-    print(f"입력 CSV: {len(files)}개 / 원본 행: {total_rows:,}")
+    print(f"소스별 입력 CSV 수: {per_source_files}")
+    print(f"원본 행: {total_rows:,}")
     print(f"일반도우 매칭 이벤트(곡선 제외): {general_events:,}")
     print(f"유효 빛도우 슬롯 이벤트: {len(events):,}")
     print(f"독립 biscuit episode: {events['episode_id'].nunique():,}")
@@ -244,6 +266,10 @@ def main():
         description="86열 MCTS CSV의 슬롯별 빛도우 매칭 점수와 Feynman 기준 비교"
     )
     parser.add_argument("--csv-dir", default="merged")
+    parser.add_argument(
+        "--fixed-dir", default=None,
+        help="fixed_1/fixed_2 CSV가 있는 디렉터리 (지정 시 일반 데이터와 함께 사용)",
+    )
     parser.add_argument("--bootstrap", type=int, default=2000)
     parser.add_argument("--min-episodes-per-point", type=int, default=20)
     parser.add_argument("--output-prefix", default="q2")
@@ -254,7 +280,13 @@ def main():
     if args.min_episodes_per_point < 2:
         parser.error("--min-episodes-per-point는 2 이상이어야 합니다.")
 
-    events = load_slot_events(args.csv_dir)
+    sources = _default_sources(args.csv_dir)
+    if args.fixed_dir:
+        sources = sources + [
+            (args.fixed_dir, "fixed_1_tier_*_goal_*.csv", "fixed_1"),
+            (args.fixed_dir, "fixed_2_tier_*_goal_*.csv", "fixed_2"),
+        ]
+    events = load_slot_events(sources)
     prefix = args.output_prefix
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
 
