@@ -406,7 +406,21 @@ struct MCTSTree {
                     const float u = (ci < 0)
                         ? std::numeric_limits<float>::infinity()
                         : ucb1(idx, a, log_parent);
-                    if (u > best_u + 1e-7f) {
+                    // Unvisited actions have UCB=+infinity. Handle this
+                    // explicitly: (+inf) - (+inf) is NaN, so an epsilon-based
+                    // equality check cannot collect their ties.
+                    if (std::isinf(u) && u > 0.0f) {
+                        if (std::isinf(best_u) && best_u > 0.0f) {
+                            ties[tie_count++] = a;
+                        } else {
+                            best_u = u;
+                            ties[0] = a;
+                            tie_count = 1;
+                        }
+                    } else if (std::isinf(best_u) && best_u > 0.0f) {
+                        // A finite UCB must not displace an unvisited action.
+                        continue;
+                    } else if (u > best_u + 1e-7f) {
                         best_u = u;
                         ties[0] = a;
                         tie_count = 1;
