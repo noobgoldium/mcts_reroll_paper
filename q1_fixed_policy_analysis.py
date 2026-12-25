@@ -22,7 +22,7 @@ def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
         raise FileNotFoundError(f"CSV 없음: {csv_dir}/{pattern}")
     frames = []
     for i, path in enumerate(files, 1):
-        df = aggregate_file(path)
+        df = aggregate_file(path, schema_kind="fixed")
         mismatch = df["matched_at_switch"] != fixed_slots
         if mismatch.any():
             observed = df.loc[mismatch, "matched_at_switch"].value_counts().sort_index().to_dict()
