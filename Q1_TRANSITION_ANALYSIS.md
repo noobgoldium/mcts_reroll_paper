@@ -46,7 +46,9 @@ GitHub Actions의 Q1 Transition Analysis (general + fixed_1)를 실행한다. bo
 
 결과:
 - out/q1_transition_quality.csv: 출처·tier·goal·switch count 별 통계
-- out/q1_relative_goal_quality.png: 마지막 관측 상태의 상대 목표 품질
-- out/q1_recalculated_q.png: 마지막 관측 상태의 재계산 상대 Q proxy
+- out/q1_relative_goal_quality.png: 마지막 관측 상태의 상대 목표 품질(그룹 막대그래프)
+- out/q1_recalculated_q.png: 마지막 관측 상태의 재계산 상대 Q proxy(그룹 막대그래프)
+
+두 그래프 모두 목표별 패널에서 전환 시 매칭 슬롯 수를 x축으로 두고, 동일한 tier·goal·전환 슬롯 수 안에서 general과 fixed_1을 나란한 막대로 비교한다. general과 fixed_1을 별도 그래프로 분리하거나 꺾은선으로 연결하지 않는다.
 
 원본 MCTS CSV, C++ 엔진, Parquet 파일은 이 분석에서 수정하지 않는다.
