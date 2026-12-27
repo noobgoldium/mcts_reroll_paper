@@ -45,6 +45,11 @@ jobs:
           python -m pip install --no-cache-dir --upgrade pip
           python -m pip install --no-cache-dir numpy pandas matplotlib huggingface_hub
 
+      - name: Compile-check analysis modules
+        run: |
+          python -m py_compile q1_transition_quality_analysis.py goal_quality.py mcts_csv_schema.py
+          echo "Analysis modules compile successfully"
+
       - name: Stream one merged CSV at a time and analyze per tier
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -88,6 +93,12 @@ jobs:
               raise SystemExit("Unexpected Q1 source found; expected general and fixed_1 only")
           PY
           python q1_transition_quality_analysis.py --plot-summary out/q1_transition_quality.csv
+
+      - name: Clean temporary raw downloads
+        if: always()
+        run: |
+          rm -rf raw_staging
+          df -h .
 
       - name: Upload Q1 transition analysis
         if: always()
