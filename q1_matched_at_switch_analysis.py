@@ -429,6 +429,7 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                     "biscuit_pct": 0.0,
                     "success_count": 0,
                     "partial_progress_count": 0,
+                    "partial_quality_count": 0,
                     "success_rate": nan,
                     "success_ci95_low": nan,
                     "success_ci95_high": nan,
