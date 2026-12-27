@@ -51,6 +51,8 @@ class TransitionQualityAnalysisTests(unittest.TestCase):
                 episodes = analysis.process_file_streaming(path, "general")
 
         self.assertEqual(set(episodes["biscuit_id"]), {101, 102})
+        self.assertEqual(set(episodes["resource_tier"]), {0})
+        self.assertEqual(set(episodes["goal_id"]), {0})
         self.assertEqual(set(episodes["matched_at_switch"]), {0, 2})
         censored = episodes.loc[episodes["biscuit_id"] == 101].iloc[0]
         self.assertEqual(censored["goal_achieved"], 0)
