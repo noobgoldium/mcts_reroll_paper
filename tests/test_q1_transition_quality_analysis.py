@@ -133,6 +133,17 @@ class TransitionQualityAnalysisTests(unittest.TestCase):
             row["last_relative_goal_quality_mean"], (0.2 + 0.5 + 0.6 + 0.8) / 4
         )
 
+    def test_fixed2_can_be_enabled_or_excluded_from_huggingface_inputs(self):
+        without_fixed2 = analysis._huggingface_source_patterns(3, include_fixed2=False)
+        with_fixed2 = analysis._huggingface_source_patterns(3, include_fixed2=True)
+
+        self.assertEqual([source for _, source in without_fixed2], ["general", "fixed_1"])
+        self.assertEqual(
+            [source for _, source in with_fixed2],
+            ["general", "fixed_1", "fixed_2"],
+        )
+        self.assertTrue(all("tier_3_" in pattern for pattern, _ in with_fixed2))
+
     def test_online_mean_releases_bootstrap_values_above_memory_threshold(self):
         online = analysis.OnlineMean()
         online.update(pd.Series(range(10_000)).to_numpy(dtype=float))
