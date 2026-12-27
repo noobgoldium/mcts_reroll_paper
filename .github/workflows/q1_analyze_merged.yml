@@ -87,16 +87,13 @@ jobs:
           python - <<'PY'
           import glob
           import pandas as pd
-          from analysis_io import write_analysis_csv
 
           files = sorted(glob.glob("out/tiers/q1_transition_quality_t*.csv"))
           if not files:
               raise SystemExit("No tier summaries were produced")
           frame = pd.concat([pd.read_csv(path) for path in files], ignore_index=True)
-          write_analysis_csv(
-              frame, "out/q1_transition_quality.csv", "q1",
-              sort_by=["goal_id", "resource_tier", "source", "matched_at_switch"],
-          )
+          frame = frame.sort_values(["goal_id", "resource_tier", "source", "matched_at_switch"])
+          frame.to_csv("out/q1_transition_quality.csv", index=False, float_format="%.10g")
           print(f"Combined {len(files)} tier summaries: {len(frame)} groups")
           PY
           python q1_transition_quality_analysis.py --plot-summary out/q1_transition_quality.csv
