@@ -139,7 +139,7 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
                 or (values < 0).any()
             ):
                 raise ValueError(f"{path}: {count_column} must contain non-negative integers")
-            if count_column in ("success_count", "partial_progress_count"):
+            if count_column in ("success_count", "partial_progress_count", "partial_quality_count"):
                 if (df[count_column].dropna() > df.loc[df[count_column].notna(), "biscuit_count"]).any():
                     raise ValueError(f"{path}: {count_column} cannot exceed biscuit_count")
     if "observed_biscuit_count" in df.columns:
