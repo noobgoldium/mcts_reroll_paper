@@ -93,8 +93,8 @@ jobs:
           frame.to_csv("out/q1_transition_quality.csv", index=False, float_format="%.10g")
           print(f"Combined {len(files)} tier summaries: {len(frame)} groups")
           print("Sources:", sorted(frame["source"].unique().tolist()))
-          if set(frame["source"].unique()) - {"general", "fixed_1"}:
-              raise SystemExit("Unexpected Q1 source found; expected general and fixed_1 only")
+          if set(frame["source"].unique()) != {"combined"}:
+              raise SystemExit("Q1 summaries must pool general and fixed_1 into source=combined")
           PY
           python q1_transition_quality_analysis.py --plot-summary out/q1_transition_quality.csv
 
