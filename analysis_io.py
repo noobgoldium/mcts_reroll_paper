@@ -117,12 +117,16 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         "observed_biscuit_count", "incomplete_count",
         "underexplored_stop_count", "completion_rate",
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
+        "goal_quality_progress_mean", "goal_quality_progress_ci95_low",
+        "goal_quality_progress_ci95_high", "reward_version",
         "best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high",
         "mcts_reward_mean", "mcts_reward_ci95_low", "mcts_reward_ci95_high",
     ]
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
     _validate_integer_domain(df, "resource_tier", 0, 4, path)
+    if "reward_version" in df.columns:
+        _validate_integer_domain(df, "reward_version", 1, 2, path)
     biscuit_counts = df["biscuit_count"].dropna().to_numpy(dtype=float)
     if (
         not np.isfinite(biscuit_counts).all()
@@ -226,6 +230,8 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
 
     progress_fields = (
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
+        "goal_quality_progress_mean", "goal_quality_progress_ci95_low",
+        "goal_quality_progress_ci95_high",
         "best_goal_progress_mean", "best_goal_progress_ci95_low",
         "best_goal_progress_ci95_high",
     )
@@ -236,6 +242,8 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
                 raise ValueError(f"{path}: {column} must be within [0, 1]")
     for mean_column, low_column, high_column in (
         ("goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high"),
+        ("goal_quality_progress_mean", "goal_quality_progress_ci95_low",
+         "goal_quality_progress_ci95_high"),
         ("best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high"),
     ):
         if all(column in df.columns for column in (mean_column, low_column, high_column)):
