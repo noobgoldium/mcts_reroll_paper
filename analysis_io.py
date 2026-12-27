@@ -83,7 +83,8 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         "bg_spent_mean", "bg_spent_ci95_low", "bg_spent_ci95_high",
         "bl_spent_mean", "bl_spent_ci95_low", "bl_spent_ci95_high", "score_mean",
         "success_count", "partial_progress_count",
-        "observed_biscuit_count", "incomplete_count", "completion_rate",
+        "observed_biscuit_count", "incomplete_count",
+        "underexplored_stop_count", "completion_rate",
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
         "best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high",
         "mcts_reward_mean", "mcts_reward_ci95_low", "mcts_reward_ci95_high",
@@ -96,6 +97,7 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
     for count_column in (
         "success_count", "partial_progress_count",
         "observed_biscuit_count", "incomplete_count",
+        "underexplored_stop_count",
     ):
         if count_column in df.columns:
             values = df[count_column].dropna().to_numpy(dtype=float)
@@ -122,6 +124,12 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
             df.loc[valid_counts, "incomplete_count"].to_numpy(dtype=float),
         ):
             raise ValueError(f"{path}: incomplete_count must equal observed_biscuit_count - biscuit_count")
+    if {"underexplored_stop_count", "incomplete_count"}.issubset(df.columns):
+        underexplored = df["underexplored_stop_count"]
+        incomplete = df["incomplete_count"]
+        valid_counts = underexplored.notna() & incomplete.notna()
+        if (underexplored.loc[valid_counts] > incomplete.loc[valid_counts]).any():
+            raise ValueError(f"{path}: underexplored_stop_count cannot exceed incomplete_count")
     if "completion_rate" in df.columns:
         values = df["completion_rate"].dropna()
         if ((values < -1e-9) | (values > 1.0 + 1e-9)).any():

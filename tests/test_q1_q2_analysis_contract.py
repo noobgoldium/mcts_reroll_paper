@@ -24,6 +24,7 @@ def _q1_rows():
             "biscuit_count": 100,
             "observed_biscuit_count": 110,
             "incomplete_count": 10,
+            "underexplored_stop_count": 2,
             "completion_rate": 100 / 110,
             "success_rate": rate,
             "success_ci95_low": rate - 0.05,
@@ -66,6 +67,7 @@ def test_q1_v2_roundtrip_and_plot(tmp_path):
     assert set(loaded["comparison_group"]) == {"switch_1", "switch_2"}
     assert loaded["goal_progress_mean"].tolist() == [0.60, 0.75]
     assert loaded["completion_rate"].tolist() == pytest.approx([100 / 110, 100 / 110])
+    assert loaded["underexplored_stop_count"].tolist() == [2, 2]
     out = tmp_path / "q1.png"
     plot_q1(loaded, str(out))
     assert out.exists() and out.stat().st_size > 0
@@ -178,6 +180,90 @@ def test_q1_analysis_excludes_censored_search_paths(tmp_path):
     assert int(result["observed_biscuit_count"]) == 2
     assert int(result["incomplete_count"]) == 1
     assert result["completion_rate"] == pytest.approx(0.5)
+
+
+def test_q1_terminal_stop_is_censored_when_legal_continuation_was_unvisited(tmp_path):
+    import csv
+
+    path = tmp_path / "biscuit_tier_0_goal_0.csv"
+    header = expected_header("general")
+    rows = []
+    for biscuit_id, light_visits in ((30, 0), (31, 2)):
+        decision = {column: "0" for column in header}
+        decision.update({
+            "progress": "0.25",
+            "goal_id": "0",
+            "resource_tier": "0",
+            "biscuit_id": str(biscuit_id),
+            "matched_at_switch": "1",
+            "goal_achieved": "0",
+            "terminal_reason": "0",
+            "best_action": "5",
+            "legal_mask": str((1 << 5) | (1 << 1)),
+            "visits_stop": "10",
+            "visits_light_0": str(light_visits),
+            "decision_step": "0",
+            "biscuit_score": "100",
+        })
+        terminal = dict(decision)
+        terminal.update({
+            "terminal_reason": "1",
+            "best_action": "-1",
+            "legal_mask": "0",
+            "decision_step": "1",
+        })
+        rows.extend([decision, terminal])
+
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    biscuits = aggregate_file(str(path), schema_kind="general").set_index("biscuit_id")
+    assert bool(biscuits.loc[30, "underexplored_stop"]) is True
+    assert bool(biscuits.loc[30, "trajectory_complete"]) is False
+    assert bool(biscuits.loc[31, "underexplored_stop"]) is False
+    assert bool(biscuits.loc[31, "trajectory_complete"]) is True
+
+
+def test_fixed_slot_integrity_detects_historical_general_reroll_violation(tmp_path):
+    import csv
+
+    path = tmp_path / "fixed_1_tier_0_goal_0.csv"
+    header = expected_header("fixed")
+    rows = []
+    for biscuit_id, slot0_second_value in ((40, 6.0), (41, 7.0)):
+        first = {column: "0" for column in header}
+        first.update({
+            "progress": "0.25",
+            "goal_id": "0",
+            "resource_tier": "0",
+            "biscuit_id": str(biscuit_id),
+            "matched_at_switch": "1",
+            "goal_achieved": "0",
+            "terminal_reason": "0",
+            "fixed_slot_mask": "1",
+            "decision_step": "0",
+            "slot0_opt_idx": "5",
+            "slot0_value": "6.0",
+            "biscuit_score": "100",
+        })
+        second = dict(first)
+        second.update({
+            "decision_step": "1",
+            "terminal_reason": "2",
+            "slot0_value": str(slot0_second_value),
+        })
+        rows.extend([first, second])
+
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    biscuits = aggregate_file(str(path), schema_kind="fixed").set_index("biscuit_id")
+    assert bool(biscuits.loc[40, "fixed_slot_integrity"]) is True
+    assert bool(biscuits.loc[41, "fixed_slot_integrity"]) is False
 
 def _q2_events():
     rows = []
