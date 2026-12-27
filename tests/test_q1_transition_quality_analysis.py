@@ -62,6 +62,46 @@ class TransitionQualityAnalysisTests(unittest.TestCase):
         self.assertEqual(zero_switch["goal_achieved_count_diagnostic"], 0)
         self.assertEqual(zero_switch["completed_count_diagnostic"], 0)
 
+
+    def test_sequential_file_accumulation_uses_weighted_all_sample_means(self):
+        base = {
+            "source": "general",
+            "resource_tier": 0,
+            "goal_id": 3,
+            "matched_at_switch": 2,
+            "goal_achieved": 0,
+            "trajectory_complete": False,
+            "fixed_slot_integrity": True,
+            "bg_spent": 0.0,
+            "bl_spent": 0.0,
+        }
+        first_file = pd.DataFrame([
+            {**base, "last_relative_goal_quality": 0.2,
+             "best_relative_goal_quality": 0.3, "relative_goal_q": 0.7,
+             "bg_spent": 100.0, "bl_spent": 30.0},
+        ])
+        second_file = pd.DataFrame([
+            {**base, "last_relative_goal_quality": 0.8,
+             "best_relative_goal_quality": 0.9, "relative_goal_q": 5.0,
+             "bg_spent": 200.0, "bl_spent": 60.0},
+            {**base, "last_relative_goal_quality": 0.6,
+             "best_relative_goal_quality": 0.7, "relative_goal_q": 3.0,
+             "bg_spent": 300.0, "bl_spent": 90.0},
+        ])
+
+        accumulator = analysis.TransitionAccumulator()
+        accumulator.update(first_file)
+        accumulator.update(second_file)
+        summary = accumulator.to_frame(n_boot=500, seed=42)
+        row = summary.iloc[0]
+
+        self.assertEqual(int(row["biscuit_count"]), 3)
+        self.assertAlmostEqual(row["last_relative_goal_quality_mean"], (0.2 + 0.8 + 0.6) / 3)
+        self.assertAlmostEqual(row["best_relative_goal_quality_mean"], (0.3 + 0.9 + 0.7) / 3)
+        self.assertAlmostEqual(row["relative_goal_q_mean"], (0.7 + 5.0 + 3.0) / 3)
+        self.assertAlmostEqual(row["bg_spent_mean"], 200.0)
+        self.assertAlmostEqual(row["bl_spent_mean"], 60.0)
+
     def test_fixed_slot_integrity_is_diagnostic_not_an_exclusion_filter(self):
         rows = [
             make_row(FIXED_HEADER, 201, 0, 1, 0, 0, slot0_value=6.0, fixed=True),
