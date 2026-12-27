@@ -341,7 +341,7 @@ def print_verdict(summary: pd.DataFrame) -> None:
             f"1매칭 경로 내 달성률={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
             f"종료 진행도={progress_a * 100:.2f}%; "
             f"2매칭 경로 내 달성률={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
-            f"진행도={progress_b * 100:.2f}%; "
+            f"종료 진행도={progress_b * 100:.2f}%; "
             f"진행도 차이={progress_diff * 100:+.2f}%p → {winner}"
         )
 
