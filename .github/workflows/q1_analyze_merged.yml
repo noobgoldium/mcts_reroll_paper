@@ -84,6 +84,8 @@ jobs:
           if not files:
               raise SystemExit("No tier summaries were produced")
           frame = pd.concat([pd.read_csv(path) for path in files], ignore_index=True)
+          if frame.empty:
+              raise SystemExit("No observed transitions were found in any tier")
           frame = frame.sort_values(
               ["goal_id", "resource_tier", "source", "matched_at_switch"],
               kind="stable",
