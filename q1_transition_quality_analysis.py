@@ -142,6 +142,8 @@ def process_file_streaming(path, source: str) -> pd.DataFrame:
             if current is None:
                 current = {
                     "biscuit_id": bid,
+                    "resource_tier": int(first["resource_tier"]),
+                    "goal_id": int(first["goal_id"]),
                     "matched_at_switch": int(last["matched_at_switch"]),
                     "goal_achieved": float(last["goal_achieved"]),
                     "terminal_reason": int(last["terminal_reason"]),
