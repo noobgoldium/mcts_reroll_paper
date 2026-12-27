@@ -142,6 +142,78 @@ inline float goal_progress(const Biscuit& b, const Goal& goal) {
     return static_cast<float>(count) / static_cast<float>(total_required);
 }
 
+inline float goal_quality_progress(const Biscuit& b, const Goal& goal) {
+    // Expand repeated requirements into individual one-slot targets.
+    // A slot can contribute to at most one target, preventing double-counting.
+    std::array<int, 4> target_opt{};
+    std::array<int, 4> target_min_tier{};
+    int target_count = 0;
+    for (const auto& entry : goal) {
+        for (int n = 0; n < entry.required; ++n) {
+            if (target_count >= 4) return 0.0f;
+            target_opt[static_cast<size_t>(target_count)] = entry.opt_idx;
+            target_min_tier[static_cast<size_t>(target_count)] = entry.min_tier;
+            ++target_count;
+        }
+    }
+    if (target_count == 0) return 1.0f;
+
+    // Normalized value thresholds that define tiers 1..5 in get_tier().
+    auto tier_threshold = [](int tier) -> float {
+        switch (tier) {
+        case 1: return 0.0f;
+        case 2: return 0.50f;
+        case 3: return 0.75f;
+        case 4: return 0.90f;
+        default: return 0.99f;
+        }
+    };
+
+    // Tiny 4-slot maximum-weight assignment. dp[mask] is the best total
+    // fractional credit after considering the targets processed so far.
+    std::array<float, 16> dp;
+    dp.fill(-1.0e9f);
+    dp[0] = 0.0f;
+
+    for (int target = 0; target < target_count; ++target) {
+        auto next = dp; // A target may remain unsatisfied and contribute zero.
+        const int opt = target_opt[static_cast<size_t>(target)];
+        const float lo = OPT_LO[opt];
+        const float hi = OPT_HI[opt];
+        const float threshold = tier_threshold(
+            target_min_tier[static_cast<size_t>(target)]);
+
+        for (int mask = 0; mask < 16; ++mask) {
+            if (dp[static_cast<size_t>(mask)] < -1.0e8f) continue;
+            for (int slot = 0; slot < 4; ++slot) {
+                const int bit = 1 << slot;
+                if (mask & bit) continue;
+
+                float credit = 0.0f;
+                const Slot& current = b[static_cast<size_t>(slot)];
+                if (current.opt_idx == opt) {
+                    const float value_ratio = (hi > lo)
+                        ? std::clamp((current.val - lo) / (hi - lo), 0.0f, 1.0f)
+                        : 1.0f;
+                    credit = threshold <= 0.0f
+                        ? 1.0f
+                        : std::clamp(value_ratio / threshold, 0.0f, 1.0f);
+                }
+                const int next_mask = mask | bit;
+                next[static_cast<size_t>(next_mask)] = std::max(
+                    next[static_cast<size_t>(next_mask)],
+                    dp[static_cast<size_t>(mask)] + credit);
+            }
+        }
+        dp = next;
+    }
+
+    float best = 0.0f;
+    for (float total_credit : dp) best = std::max(best, total_credit);
+    return std::clamp(best / static_cast<float>(target_count), 0.0f, 1.0f);
+}
+
+
 inline float slot_contribution(int opt_idx, float val) {
     float lo = OPT_LO[opt_idx];
     float hi = OPT_HI[opt_idx];
@@ -182,11 +254,15 @@ inline Biscuit reroll_light(
     return (q_after >= q_before) ? candidate : b;
 }
 
+
 inline float compute_reward(const Biscuit& b, const Goal& goal) {
-    const float prog = goal_progress(b, goal);
-    const float score_norm = biscuit_score(b) / 200.0f;
-    const float prog_weight = std::pow(prog * 2.0f, 3.0f);
-    return prog_weight + score_norm * 0.1f;
+    // Reward sub-threshold values continuously; exact completion remains a
+    // separate terminal bonus so a near miss cannot outrank a completed goal.
+    const float quality = goal_quality_progress(b, goal);
+    const float progress_reward = 8.0f * quality;
+    const float completion_bonus = check_goal(b, goal) ? 1.0f : 0.0f;
+    const float score_norm = std::clamp(biscuit_score(b) / 200.0f, 0.0f, 1.0f);
+    return progress_reward + completion_bonus + score_norm * 0.1f;
 }
 
 // ── MCTS ──────────────────────────────────────────────────
@@ -242,7 +318,8 @@ struct Node {
 struct Record {
     std::array<int, 5> tier_counts{};
     std::array<int, 12> opt_max_tier{};
-    float progress = 0.0f, best_q = 0.0f, q_general = -1.0f, q_light_avg = -1.0f;
+    float progress = 0.0f, goal_quality_progress = 0.0f;
+    float best_q = 0.0f, q_general = -1.0f, q_light_avg = -1.0f;
     int bg = 0, bl = 0, best_action = -1;
     int goal_id = -1;
     int resource_tier = -1;
@@ -484,6 +561,7 @@ struct MCTSTree {
         int depth, int terminal_reason, bool light_session_active) const
     {
         rec.progress = goal_progress(b, goal);
+        rec.goal_quality_progress = goal_quality_progress(b, goal);
         rec.bg = bg;
         rec.bl = bl;
         rec.score = biscuit_score(b);
@@ -758,7 +836,7 @@ public:
 
 // ── CSV 헤더 ──────────────────────────────────────────────
 static const std::string CSV_HEADER =
-"tier_0,tier_1,tier_2,tier_3,tier_4,progress,budget_g,budget_l,"
+"tier_0,tier_1,tier_2,tier_3,tier_4,progress,goal_quality_progress,budget_g,budget_l,"
 "opt0_tier,opt1_tier,opt2_tier,opt3_tier,opt4_tier,opt5_tier,"
 "opt6_tier,opt7_tier,opt8_tier,opt9_tier,opt10_tier,opt11_tier,"
 "best_action,best_q,q_general,q_light_avg,"
@@ -1067,7 +1145,8 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
             if (buf.empty()) return;
             for (const auto& r : buf) {
                 for (int t : r.tier_counts) f << t << ",";
-                f << r.progress << "," << r.bg << "," << r.bl;
+                f << r.progress << "," << r.goal_quality_progress
+                  << "," << r.bg << "," << r.bl;
                 for (int t : r.opt_max_tier) f << "," << t;
                 f << "," << r.best_action << "," << r.best_q
                   << "," << r.q_general << "," << r.q_light_avg
