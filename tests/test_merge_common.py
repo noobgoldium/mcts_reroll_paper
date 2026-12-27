@@ -71,6 +71,7 @@ def make_row(biscuit_id: int, tier: int, goal: int, fixed_matches: int | None):
     row["visits_general"] = "0"
     if fixed:
         row["fixed_slot_mask"] = str((1 << fixed_matches) - 1)
+        row["fixed_slot_policy_version"] = "1"
     return row
 
 
@@ -164,6 +165,7 @@ class MergedV3MergeTests(unittest.TestCase):
         self.assertEqual(len(rows2), 8)
         self.assertTrue(all(int(row["fixed_slot_mask"]).bit_count() == 1 for row in rows1))
         self.assertTrue(all(int(row["fixed_slot_mask"]).bit_count() == 2 for row in rows2))
+        self.assertTrue(all(int(row["fixed_slot_policy_version"]) == 1 for row in rows1 + rows2))
 
     def test_general_rejects_missing_session_field(self):
         make_general(self.src)

@@ -10,7 +10,9 @@ from analysis_io import (
 )
 from mcts_csv_schema import expected_header
 from plot_results import plot_q1, plot_q1_progress, plot_q2
-from q1_matched_at_switch_analysis import aggregate_file, analyze, proportion_ci
+from q1_matched_at_switch_analysis import (
+    aggregate_file, analyze, proportion_ci, _load_source_records,
+)
 from q2_regression import summarize_curve
 
 
@@ -243,6 +245,7 @@ def test_fixed_slot_integrity_detects_historical_general_reroll_violation(tmp_pa
             "goal_achieved": "0",
             "terminal_reason": "0",
             "fixed_slot_mask": "1",
+            "fixed_slot_policy_version": "1",
             "decision_step": "0",
             "slot0_opt_idx": "5",
             "slot0_value": "6.0",
@@ -264,6 +267,35 @@ def test_fixed_slot_integrity_detects_historical_general_reroll_violation(tmp_pa
     biscuits = aggregate_file(str(path), schema_kind="fixed").set_index("biscuit_id")
     assert bool(biscuits.loc[40, "fixed_slot_integrity"]) is True
     assert bool(biscuits.loc[41, "fixed_slot_integrity"]) is False
+
+
+def test_q1_loader_skips_legacy_fixed_csv_without_enforcement_version(tmp_path):
+    import csv
+
+    header = [
+        column for column in expected_header("fixed")
+        if column != "fixed_slot_policy_version"
+    ]
+    path = tmp_path / "fixed_1_tier_0_goal_0.csv"
+    row = {column: "0" for column in header}
+    row.update({
+        "goal_id": "0",
+        "resource_tier": "0",
+        "biscuit_id": "1",
+        "matched_at_switch": "1",
+        "terminal_reason": "2",
+        "decision_step": "0",
+        "progress": "0.25",
+    })
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerow(row)
+
+    frames = _load_source_records(
+        str(tmp_path), "fixed_1_tier_*_goal_*.csv", "fixed", "fixed_1"
+    )
+    assert frames == []
 
 def _q2_events():
     rows = []
