@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Canonical raw CSV contracts for MCTS merged_v3 datasets.
 
-Raw schema v3 corresponds to mcts_engine.cpp and mcts_fixed_slots.cpp after the
-one-way light-session state was added. The Q1 paired comparison has a separate
+Raw schema v4 adds continuous goal-quality progress used by the shaped MCTS reward. The Q1 paired comparison has a separate
 contract because it is not a decision-state trajectory CSV.
 """
 from __future__ import annotations
@@ -13,12 +12,12 @@ import json
 from pathlib import Path
 from typing import Iterable
 
-RAW_SCHEMA_VERSION = 3
+RAW_SCHEMA_VERSION = 4
 Q1_COMPARE_SCHEMA_VERSION = 1
 
 STATE_COLUMNS = [
     *[f"tier_{i}" for i in range(5)],
-    "progress", "budget_g", "budget_l",
+    "progress", "goal_quality_progress", "budget_g", "budget_l",
     *[f"opt{i}_tier" for i in range(12)],
 ]
 DECISION_COLUMNS = [
@@ -53,8 +52,15 @@ FIXED_HEADER = (
     STATE_COLUMNS + DECISION_COLUMNS + FIXED_COLUMNS +
     STATE_STAT_COLUMNS + SLOT_COLUMNS + ACTION_STAT_COLUMNS
 )
+LEGACY_GENERAL_HEADER = [
+    column for column in GENERAL_HEADER if column != "goal_quality_progress"
+]
+LEGACY_FIXED_V1_HEADER = [
+    column for column in FIXED_HEADER if column != "goal_quality_progress"
+]
 LEGACY_FIXED_HEADER = [
-    column for column in FIXED_HEADER if column != "fixed_slot_policy_version"
+    column for column in LEGACY_FIXED_V1_HEADER
+    if column != "fixed_slot_policy_version"
 ]
 
 Q1_COMPARE_HEADER = [
@@ -87,13 +93,21 @@ def validate_header(
     kind: str,
     source: str = "<header>",
     allow_legacy_fixed: bool = False,
+    allow_legacy_reward: bool = False,
 ) -> list[str]:
     actual = list(header)
     expected = expected_header(kind)
     if len(actual) != len(set(actual)):
         duplicates = sorted({name for name in actual if actual.count(name) > 1})
         raise ValueError(f"{source}: duplicate CSV header names: {duplicates}")
-    if kind == "fixed" and allow_legacy_fixed and actual == LEGACY_FIXED_HEADER:
+    if kind == "general" and allow_legacy_reward and actual == LEGACY_GENERAL_HEADER:
+        return actual
+    if kind == "fixed" and allow_legacy_reward and actual == LEGACY_FIXED_V1_HEADER:
+        return actual
+    if (
+        kind == "fixed" and allow_legacy_fixed and allow_legacy_reward
+        and actual == LEGACY_FIXED_HEADER
+    ):
         return actual
     if actual != expected:
         missing = [name for name in expected if name not in actual]
@@ -118,6 +132,7 @@ def validate_csv_file(
     kind: str,
     check_rows: bool = False,
     allow_legacy_fixed: bool = False,
+    allow_legacy_reward: bool = False,
 ) -> list[str]:
     path = Path(path)
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
@@ -127,6 +142,7 @@ def validate_csv_file(
         header = validate_header(
             reader.fieldnames, kind, str(path),
             allow_legacy_fixed=allow_legacy_fixed,
+            allow_legacy_reward=allow_legacy_reward,
         )
         if check_rows:
             legacy_fixed = kind == "fixed" and reader.fieldnames == LEGACY_FIXED_HEADER
@@ -163,6 +179,17 @@ def validate_mcts_row(
     terminal = _int(row, "terminal_reason", path, line_no)
     if terminal not in (0, 1, 2, 3):
         raise ValueError(f"{path}:{line_no}: terminal_reason must be 0, 1, 2, or 3")
+    if "goal_quality_progress" in row:
+        try:
+            quality_progress = float(row["goal_quality_progress"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{path}:{line_no}: invalid goal_quality_progress={row.get('goal_quality_progress')!r}"
+            ) from exc
+        if not math.isfinite(quality_progress) or not 0.0 <= quality_progress <= 1.0:
+            raise ValueError(
+                f"{path}:{line_no}: goal_quality_progress must be within [0, 1]"
+            )
     light_session = _int(row, "light_session_active", path, line_no)
     matched_count = _int(row, "matched_count", path, line_no)
     legal = _int(row, "legal_mask", path, line_no)

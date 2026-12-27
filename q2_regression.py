@@ -178,6 +178,7 @@ def load_slot_events(sources):
             validate_mcts_header(
                 header, schema_kind, path,
                 allow_legacy_fixed=(legacy_fixed and source_label == "fixed_2"),
+                allow_legacy_reward=True,
             )
             missing = sorted(expected - set(header))
             if missing:

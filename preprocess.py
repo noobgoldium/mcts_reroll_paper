@@ -58,7 +58,8 @@ SPEC: list[tuple[str, str]] = (
     [(c, F32) for c in CONTINUOUS]
     + [("resource_tier", U8), ("goal_id", U8), ("best_action", U8),
        ("biscuit_id", I64), ("state_samples", F32), ("terminal_reason", F32)]
-    + [("progress", F32), ("budget_g", U32), ("budget_l", U32)]
+    + [("progress", F32), ("goal_quality_progress", F32),
+       ("budget_g", U32), ("budget_l", U32)]
     + [(f"tier_{i}", U8) for i in range(5)]
     + [(f"opt{i}_tier", U8) for i in range(12)]
     + [(f"slot{s}_{k}", t) for s in range(4)
@@ -91,7 +92,7 @@ def arrow_schema():
             I8: pa.int8(), I16: pa.int16(), I32: pa.int32(), I64: pa.int64()}
     return pa.schema(
         [(n, amap[t]) for n, t in SPEC],
-        metadata={b"mcts_csv_schema_version": b"3", b"parquet_schema_version": b"3"},
+        metadata={b"mcts_csv_schema_version": b"4", b"parquet_schema_version": b"4"},
     )
 
 
@@ -256,6 +257,7 @@ def convert_group(
             validate_header(
                 header, kind, str(path),
                 allow_legacy_fixed=(legacy_fixed and allow_legacy_fixed),
+                allow_legacy_reward=True,
             )
             missing = set(REQUIRED) - set(header)
             if missing:
