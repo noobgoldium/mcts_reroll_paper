@@ -25,6 +25,7 @@ def validate_file(path: Path) -> dict:
     names = set(schema.names)
     required = {
         "state_progress_mean", "state_matched_mean", "state_bg_mean",
+        "goal_quality_progress",
         "state_bl_mean", "state_score_mean", "resource_tier", "goal_id",
         "best_action", "biscuit_id", "state_samples", "terminal_reason",
         "light_session_active", "bl_remaining_at_switch",

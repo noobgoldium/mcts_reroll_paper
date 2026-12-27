@@ -78,10 +78,14 @@ jobs:
               print(f"valid workflow YAML: {path}")
           print(f"validated {len(workflows)} workflow files")
           PY
-      - name: Compile both C++ engines and Python modules
+      - name: Compile both C++ engines and reward regression tests
         run: |
           g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_engine.cpp -o mcts_engine
           g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
+          g++-14 -O2 -std=c++26 -pthread tests/test_mcts_reward.cpp -o out/test_mcts_reward
+          g++-14 -O2 -std=c++26 -pthread tests/test_mcts_fixed_reward.cpp -o out/test_mcts_fixed_reward
+          ./out/test_mcts_reward
+          ./out/test_mcts_fixed_reward
           python -m py_compile mcts_csv_schema.py merge_common.py merge_mcts_chunks.py merge_fixed_slot_chunks.py merge_q1_compare_chunks.py preprocess.py validate_parquet_v3.py q1_classifier.py slot_policy.py q1_policy_analysis.py q1_matched_at_switch_analysis.py q1_fixed_policy_analysis.py q2_regression.py plot_results.py
       - name: Generate tiny real C++ outputs
         run: |
@@ -123,7 +127,7 @@ jobs:
               validate_csv_file(path, kind, check_rows=True)
               print("valid merged:", path)
           PY
-      - name: Convert merged_v3 raw CSVs to Parquet v3
+      - name: Convert merged_v3 raw CSVs to Parquet schema v4
         run: |
           python preprocess.py --csv-dir out/merged_v3 --out-dir out/parquet_v3 --group baseline --tier 0 --verify 1
           python preprocess.py --csv-dir out/merged_v3 --out-dir out/parquet_v3 --group fixed_1 --tier 0 --verify 1
@@ -145,7 +149,7 @@ jobs:
               parquet, "baseline", Path("out/slot_cache"), sample_per_file=None
           )
           assert slot.n == n
-          print(f"MLP and slot loaders accepted merged_v3 Parquet v3: {n} rows")
+          print(f"MLP and slot loaders accepted merged_v3 Parquet v4: {n} rows")
           PY
       - name: Verify paired Q1 analysis
         run: |

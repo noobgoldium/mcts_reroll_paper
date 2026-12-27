@@ -1,5 +1,7 @@
 # merged_v3 데이터 계약 및 실행 경로
 
+> 저장 경로 이름 `merged_v3/`는 유지한다. 현재 raw CSV 계약은 schema v4이며, Parquet 출력 디렉터리 `parquet_v3/`도 metadata v4를 사용한다.
+
 ## 단일 기준 저장소
 
 모든 신규 원본 데이터는 동일 Hugging Face dataset repository의 `merged_v3/` 아래에 저장한다.
@@ -32,21 +34,21 @@ merged_v3/
 4. 병합 결과와 manifest를 HF_TOKEN으로 같은 Hugging Face dataset repository의 `merged_v3/<kind>/` 및 `merged_v3/_meta/`에 업로드한다.
 5. `train-policy.yml`과 `train-policy-slot.yml`은 merged_v3 원본만 다운로드해 `parquet_v3/`를 만든다.
 6. Q1/Q2 분석 Actions도 merged_v3 원본만 다운로드한다.
-7. 진단 Actions는 새 학습 run의 Parquet artifact를 검사하고, schema metadata가 v3가 아니면 거부한다.
+7. 진단 Actions는 새 학습 run의 Parquet artifact를 검사하고, schema metadata가 v4가 아니면 거부한다.
 
-## Parquet v3
+## Parquet 출력 디렉터리 및 schema v4
 
-`preprocess.py`는 tier별로 다음 파일을 만든다.
+기존 호환 경로 이름인 `parquet_v3/`는 유지하지만, 이번 보상 필드 추가로 Parquet metadata의 schema version은 v4가 된다. `preprocess.py`는 tier별로 다음 파일을 만든다.
 
 - `baseline_t0.parquet` ... `baseline_t4.parquet`
 - `fixed_1_t0.parquet` ... `fixed_1_t4.parquet`
 - `fixed_2_t0.parquet` ... `fixed_2_t4.parquet`
 
 Parquet metadata:
-- `mcts_csv_schema_version=b"3"`
-- `parquet_schema_version=b"3"`
+- `mcts_csv_schema_version=b"4"`
+- `parquet_schema_version=b"4"`
 
-세션 상태(`light_session_active`), 전환 시점의 잔여 빛도우(`bl_remaining_at_switch`), 슬롯별 빛도우 매칭 소비 시점(`slotN_match_x`), 고정 슬롯 마스크(`fixed_slot_mask`)를 유지한다. 학습 및 진단 코드는 metadata가 없는 v2/legacy Parquet를 v3으로 오인하지 않는다.
+세션 상태(`light_session_active`), 전환 시점의 잔여 빛도우(`bl_remaining_at_switch`), 슬롯별 빛도우 매칭 소비 시점(`slotN_match_x`), 고정 슬롯 마스크(`fixed_slot_mask`), 연속 목표 품질 진행도(`goal_quality_progress`)를 유지한다. 학습 및 진단 코드는 metadata가 없는 v2/legacy Parquet를 v3으로 오인하지 않는다.
 
 ## 운영 전제
 

@@ -83,6 +83,9 @@ def _q1_groups(df: pd.DataFrame) -> list[str]:
     known = [key for key in Q1_GROUPS if key in available]
     if known:
         return known
+    # Fixed-cohort analysis appends _reward_v1/_reward_v2 to keep output
+    # keys distinct when old and new reward datasets are analyzed separately.
+    return sorted(available)
     raise ValueError(f"Q1 summary contains no recognized comparison groups: {sorted(available)}")
 
 

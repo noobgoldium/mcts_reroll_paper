@@ -16,14 +16,26 @@
 
 ### 부분 달성 점수 및 과거 데이터 호환
 
-MCTS 탐색 보상은 이진 성공 여부만 사용하지 않는다. 엔진의 `goal_progress()`는 매칭된 목표 슬롯 수를 전체 요구 슬롯 수로 나눈 0~1 값을 계산하고, `compute_reward()`는 다음 연속형 보상을 사용한다.
+MCTS 보상 v2는 **정확한 목표 매칭 진행도**와 **요구 티어까지의 연속 품질 진행도**를 분리한다.
+
+- `progress`: 기존과 동일하게 정확히 요구 티어를 만족한 슬롯 수 / 전체 요구 슬롯 수다. Q1 통계와 학습 피처의 기존 의미를 보존한다.
+- `goal_quality_progress`: 목표 옵션과 같은 속성을 가진 슬롯의 값을 정규화하고, 해당 옵션이 요구 티어 경계에 얼마나 가까운지 0~1로 계산한다. 여러 요구 줄이 같은 옵션이면 서로 다른 물리 슬롯에만 점수를 부여하는 최대 가중 일대일 매칭을 사용한다.
+- 티어 경계는 기존 `get_tier()`와 동일한 정규화 값 0%, 50%, 75%, 90%, 99%를 사용한다. 예를 들어 tier 4 목표에서 같은 옵션이 정규화 값 45%라면 해당 요구 줄은 0.5의 부분 점수를 얻는다. 다른 옵션은 부분 점수를 얻지 않는다.
+
+새 엔진의 보상식은 다음과 같다.
 
 ```
-progress_weight = (2 * goal_progress)^3
-mcts_reward     = progress_weight + (biscuit_score / 200) * 0.1
+goal_quality_reward = 8.0 * goal_quality_progress
+completion_bonus    = 1.0 if exact goal achieved else 0.0
+score_bonus         = 0.1 * clamp(biscuit_score / 200.0, 0.0, 1.0)
+mcts_reward         = goal_quality_reward + completion_bonus + score_bonus
 ```
 
-원시 MCTS CSV는 각 결정 상태의 `progress`와 `biscuit_score`를 이미 저장한다. 따라서 기존 merged_v3 데이터도 다시 시뮬레이션하지 않고 비스킷의 마지막 상태를 기준으로 `goal_progress_mean`과 재구성한 `mcts_reward_mean`을 계산할 수 있다. `best_goal_progress_mean`은 경로 중 한 번이라도 도달한 최고 진행도다. 성공 여부(`goal_achieved`, 0/1)는 완료 경로의 마지막 상태에서 판정하며, 성공률과 목표 진행도는 별도 그래프로 제공한다.
+`goal_quality_progress`는 rollout, backpropagation, 그리고 빛도우 save/restore/confirm의 상태 비교에 동일하게 쓰이는 `compute_reward()`에서 계산된다. 정확한 달성 여부는 별도의 `goal_achieved` 0/1로 유지한다.
+
+원시 CSV에는 기존 `progress`와 새 `goal_quality_progress`가 모두 저장된다. 새 데이터는 reward_version=2, 새 열이 없는 과거 CSV는 reward_version=1로 분석한다. 동일 출처·tier·goal의 Q1 집계에 두 보상 버전이 섞이면 분석을 중단한다. Q1 결과는 `goal_progress_mean`과 `goal_quality_progress_mean`을 각각 제공하며, 두 번째 품질 진행도 그래프는 `q1_quality_progress_plot.png`로 저장한다. 기존 v1 데이터는 원래 보상식으로만 재구성하므로 과거 결과를 새 보상식으로 잘못 해석하지 않는다.
+
+이 변화는 모델 입력 열을 강제로 바꾸지 않는다. 새 품질 진행도는 Parquet v4에 보존되지만 기존 슬롯 정책 네트워크의 `CONT_COLS`에는 추가하지 않아 체크포인트 입력 차원을 유지한다.
 
 paired `q1_compare` CSV에는 결정 상태별 `progress`는 없지만 최종 슬롯의 `final_optN/final_valN`이 보존되어 있다. 분석기는 C++의 목표 정의와 옵션 티어 구간을 그대로 적용해 최종 진행도를 다시 계산한다. 따라서 관측 경로 분석과 Q1-A/B paired 분석 모두 기존 파일만으로 부분 점수를 복구할 수 있다.
 
@@ -71,7 +83,7 @@ python q1_policy_analysis.py out/q1_policy_tier_0_goal_0.csv \
 
 Q2의 분석 단위는 비스킷 전체의 `ACTION_STOP`이 아니라 **각 슬롯이 목표 조건을 만족해 빛도우 리롤 대상에서 잠기는 순간**이다.
 
-새 엔진 CSV의 슬롯별 필드(`slotN_*`)를 long-form 이벤트 행으로 변환한다.
+새 raw schema v4 엔진 CSV의 슬롯별 필드(`slotN_*`)를 long-form 이벤트 행으로 변환한다.
 
 - `slotN_match_event=1`: 해당 decision row에서 슬롯 N이 unmatched → matched로 전환됨.
 - `slotN_match_action=1..4`: 매칭을 발생시킨 빛도우 액션. 액션 ID는 대상 슬롯 번호 + 1이어야 한다.
