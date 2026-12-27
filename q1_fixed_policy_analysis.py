@@ -22,7 +22,17 @@ def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
         raise FileNotFoundError(f"CSV 없음: {csv_dir}/{pattern}")
     frames = []
     for i, path in enumerate(files, 1):
-        df = aggregate_file(path, schema_kind="fixed")
+        try:
+            df = aggregate_file(path, schema_kind="fixed")
+        except ValueError as exc:
+            if "fixed_slot_policy_version" in str(exc):
+                print(
+                    f"  구버전 fixed CSV 제외: {os.path.basename(path)}; "
+                    "수정된 엔진으로 재생성 필요",
+                    flush=True,
+                )
+                continue
+            raise
         mismatch = df["matched_at_switch"] != fixed_slots
         if mismatch.any():
             observed = df.loc[mismatch, "matched_at_switch"].value_counts().sort_index().to_dict()
@@ -36,6 +46,11 @@ def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
         frames.append(df)
         print(f"  [{i}/{len(files)}] {os.path.basename(path)}: biscuit {len(df):,}", flush=True)
 
+    if not frames:
+        raise FileNotFoundError(
+            f"유효한 fixed_slot_policy_version=1 CSV가 없습니다: {csv_dir}/{pattern}. "
+            "구버전 fixed 데이터는 수정된 엔진으로 재생성해야 합니다."
+        )
     out = pd.concat(frames, ignore_index=True)
     key = ["resource_tier", "goal_id", "biscuit_id"]
     duplicated = out.duplicated(key, keep=False)
