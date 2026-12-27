@@ -247,7 +247,7 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 def print_verdict(summary: pd.DataFrame) -> None:
-    print("\\n" + "=" * 72)
+    print("\n" + "=" * 72)
     print("결론: 실제 전환 표본에서 1매칭 vs 2매칭 비교 (출처별)")
     print("=" * 72)
 
@@ -291,8 +291,12 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
-    biscuits = load_biscuit_records(args.csv_dir)
+    biscuits = load_biscuit_records(args.csv_dir, args.fixed1_dir)
     summary = analyze(biscuits, args.bootstrap, args.seed)
+
+    if summary.empty:
+        print("실제 switch_1/switch_2 표본이 없어 Q1 요약 파일 생성을 건너뜁니다.")
+        return
 
     write_analysis_csv(
         summary, args.output, "q1",
@@ -301,7 +305,7 @@ def main():
     print(f"\n저장: {args.output}")
     print(summary.to_string(index=False))
     print_verdict(summary)
-    print("\n주의: MCTS 관측 경로 기반 비교이며 무작위 배정 인과 실험이 아님.")
+    print("\n주의: general/fixed_1 출처에서 실제 switch_1/switch_2가 발생한 표본만 포함한 조건부 관측 비교이며, 무작위 배정 인과 실험이 아닙니다.")
 
 
 if __name__ == "__main__":
