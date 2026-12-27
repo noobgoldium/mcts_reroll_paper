@@ -62,6 +62,37 @@ def _validate_integer_domain(df: pd.DataFrame, column: str, low: int, high: int,
         raise ValueError(f"{path}: {column} must be in [{low}, {high}]")
 
 
+
+def _wilson_from_counts(successes: np.ndarray, totals: np.ndarray):
+    """Vectorized 95% Wilson intervals reconstructed from integer counts."""
+    successes = np.asarray(successes, dtype=np.float64)
+    totals = np.asarray(totals, dtype=np.float64)
+    if (
+        not np.isfinite(successes).all()
+        or not np.isfinite(totals).all()
+        or (totals <= 0).any()
+        or (successes < 0).any()
+        or (successes > totals).any()
+        or not np.equal(successes, np.floor(successes)).all()
+        or not np.equal(totals, np.floor(totals)).all()
+    ):
+        raise ValueError("Wilson CI requires integer counts with 0 <= successes <= totals")
+
+    z = 1.959963984540054
+    p = successes / totals
+    z2 = z * z
+    denom = 1.0 + z2 / totals
+    center = (p + z2 / (2.0 * totals)) / denom
+    half = z * np.sqrt(
+        p * (1.0 - p) / totals + z2 / (4.0 * totals * totals)
+    ) / denom
+    low = np.maximum(0.0, center - half)
+    high = np.minimum(1.0, center + half)
+    low[p == 0.0] = 0.0
+    high[p == 1.0] = 1.0
+    return p, low, high
+
+
 def read_q1_summary(path: str | Path) -> pd.DataFrame:
     """Read Q1 summary; adapt v1 matched_at_switch labels to v2 comparison_group."""
     path = str(path)
@@ -92,8 +123,13 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
     _validate_integer_domain(df, "resource_tier", 0, 4, path)
-    if (df["biscuit_count"] < 0).any():
-        raise ValueError(f"{path}: biscuit_count cannot be negative")
+    biscuit_counts = df["biscuit_count"].dropna().to_numpy(dtype=float)
+    if (
+        not np.isfinite(biscuit_counts).all()
+        or not np.equal(biscuit_counts, np.floor(biscuit_counts)).all()
+        or (biscuit_counts < 0).any()
+    ):
+        raise ValueError(f"{path}: biscuit_count must contain non-negative integers")
     for count_column in (
         "success_count", "partial_progress_count",
         "observed_biscuit_count", "incomplete_count",
@@ -134,16 +170,59 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         values = df["completion_rate"].dropna()
         if ((values < -1e-9) | (values > 1.0 + 1e-9)).any():
             raise ValueError(f"{path}: completion_rate must be within [0, 1]")
+    # Counts are the authoritative sufficient statistics. Rebuild the Wilson
+    # interval here instead of trusting separately rounded CSV rate/CI fields.
+    # This also repairs historical summaries whose CI was calculated with a
+    # different interval implementation.
+    if {"success_count", "biscuit_count"}.issubset(df.columns):
+        success_counts = df["success_count"].to_numpy(dtype=float)
+        totals = df["biscuit_count"].to_numpy(dtype=float)
+        count_mask = (
+            np.isfinite(success_counts) & np.isfinite(totals) & (totals > 0)
+        )
+        if count_mask.any():
+            expected_rate, expected_low, expected_high = _wilson_from_counts(
+                success_counts[count_mask], totals[count_mask]
+            )
+            stored_rate = df.loc[count_mask, "success_rate"].to_numpy(dtype=float)
+            rate_mismatch = (
+                np.isfinite(stored_rate)
+                & (np.abs(stored_rate - expected_rate) > 1e-8)
+            )
+            if rate_mismatch.any():
+                bad = df.loc[count_mask].iloc[np.flatnonzero(rate_mismatch)][
+                    ["goal_id", "resource_tier", "comparison_group",
+                     "success_count", "biscuit_count", "success_rate"]
+                ].head(5).to_dict("records")
+                raise ValueError(
+                    f"{path}: success_rate inconsistent with success_count/biscuit_count: {bad}"
+                )
+            df.loc[count_mask, "success_rate"] = expected_rate
+            df.loc[count_mask, "success_ci95_low"] = expected_low
+            df.loc[count_mask, "success_ci95_high"] = expected_high
+
     for column in ("success_rate", "success_ci95_low", "success_ci95_high"):
         vals = df[column].dropna()
         if ((vals < -1e-9) | (vals > 1.0 + 1e-9)).any():
             raise ValueError(f"{path}: {column} must be within [0, 1]")
     ci = df[["success_ci95_low", "success_rate", "success_ci95_high"]]
     valid = ci.notna().all(axis=1)
-    if (ci.loc[valid, "success_ci95_low"] > ci.loc[valid, "success_rate"]).any() or (
-        ci.loc[valid, "success_rate"] > ci.loc[valid, "success_ci95_high"]
-    ).any():
-        raise ValueError(f"{path}: Q1 success CI bounds must satisfy low <= rate <= high")
+    low = ci.loc[valid, "success_ci95_low"]
+    rate = ci.loc[valid, "success_rate"]
+    high = ci.loc[valid, "success_ci95_high"]
+    # %.10g CSV serialization can reverse a bound and estimate by a few ulps.
+    # Tolerate only that tiny representation error; material inversions still fail.
+    tolerance = 2e-8
+    invalid = (low > rate + tolerance) | (rate > high + tolerance) | (low > high + tolerance)
+    if invalid.any():
+        sample = ci.loc[valid].loc[invalid].head(5).to_dict("records")
+        raise ValueError(
+            f"{path}: Q1 success CI bounds must satisfy low <= rate <= high; "
+            f"invalid rows={sample}"
+        )
+    if valid.any():
+        df.loc[valid, "success_ci95_low"] = np.minimum(low.to_numpy(), rate.to_numpy())
+        df.loc[valid, "success_ci95_high"] = np.maximum(high.to_numpy(), rate.to_numpy())
 
     progress_fields = (
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",

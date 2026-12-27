@@ -80,6 +80,43 @@ def test_q1_v2_roundtrip_and_plot(tmp_path):
     assert progress_out.exists() and progress_out.stat().st_size > 0
 
 
+
+def test_q1_reader_rebuilds_success_wilson_ci_from_counts(tmp_path):
+    frame = _q1_rows()
+    # Simulate a stale/bad CI from an earlier analysis run. Counts and totals
+    # are authoritative, so the reader must regenerate the Wilson bounds.
+    frame["success_ci95_low"] = 0.99
+    frame["success_ci95_high"] = 0.01
+    path = tmp_path / "q1_stale_ci.csv"
+    write_analysis_csv(frame, path, "q1")
+    loaded = read_q1_summary(path)
+    for _, row in loaded.iterrows():
+        expected = row["success_count"] / row["biscuit_count"]
+        assert row["success_rate"] == pytest.approx(expected)
+        assert row["success_ci95_low"] <= expected <= row["success_ci95_high"]
+        assert row["success_ci95_low"] < row["success_ci95_high"]
+
+
+def test_q1_reader_tolerates_only_serialization_scale_ci_inversion(tmp_path):
+    frame = _q1_rows().drop(columns=["success_count"])
+    rate = float(frame.loc[0, "success_rate"])
+    frame.loc[0, "success_ci95_low"] = rate + 1e-9
+    frame.loc[0, "success_ci95_high"] = rate + 0.1
+    path = tmp_path / "q1_rounding_ci.csv"
+    write_analysis_csv(frame, path, "q1")
+    loaded = read_q1_summary(path)
+    assert loaded.loc[0, "success_ci95_low"] <= loaded.loc[0, "success_rate"]
+
+
+def test_q1_reader_rejects_material_ci_inversion_without_counts(tmp_path):
+    frame = _q1_rows().drop(columns=["success_count"])
+    frame.loc[0, "success_ci95_low"] = 0.99
+    frame.loc[0, "success_ci95_high"] = 0.01
+    path = tmp_path / "q1_invalid_ci.csv"
+    write_analysis_csv(frame, path, "q1")
+    with pytest.raises(ValueError, match="invalid rows"):
+        read_q1_summary(path)
+
 def test_q1_legacy_switch_summary_is_adapted(tmp_path):
     frame = _q1_rows().drop(columns=["comparison_group"])
     frame["matched_at_switch"] = [1, 2]
