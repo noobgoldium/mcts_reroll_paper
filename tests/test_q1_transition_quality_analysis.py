@@ -102,6 +102,21 @@ class TransitionQualityAnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(row["bg_spent_mean"], 200.0)
         self.assertAlmostEqual(row["bl_spent_mean"], 60.0)
 
+
+    def test_online_mean_releases_bootstrap_values_above_memory_threshold(self):
+        online = analysis.OnlineMean()
+        online.update(pd.Series(range(10_000)).to_numpy(dtype=float))
+        online.update(pd.Series(range(10_000, 20_001)).to_numpy(dtype=float))
+
+        self.assertEqual(online.count, 20_001)
+        self.assertAlmostEqual(online.mean, 10_000.0)
+        self.assertIsNone(online.samples)
+        low, high = online.confidence_interval(
+            n_boot=5000, rng=__import__("numpy").random.default_rng(1)
+        )
+        self.assertLessEqual(low, online.mean)
+        self.assertGreaterEqual(high, online.mean)
+
     def test_fixed_slot_integrity_is_diagnostic_not_an_exclusion_filter(self):
         rows = [
             make_row(FIXED_HEADER, 201, 0, 1, 0, 0, slot0_value=6.0, fixed=True),
