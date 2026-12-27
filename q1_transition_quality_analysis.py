@@ -13,6 +13,7 @@ It is not an MCTS tree Q-value.
 from __future__ import annotations
 
 import argparse
+from array import array
 import fnmatch
 import gc
 import os
@@ -242,53 +243,155 @@ def bootstrap_mean(values: np.ndarray, n_boot: int, rng: np.random.Generator):
     return float(low), float(high)
 
 
-def summarize(episodes: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
-    if episodes.empty:
-        return pd.DataFrame()
-    # Deliberately no goal_achieved or trajectory_complete filter here.
-    observed = episodes.loc[episodes["matched_at_switch"].ge(0)].copy()
-    rng = np.random.default_rng(seed)
-    rows = []
-    group_columns = ["source", "resource_tier", "goal_id", "matched_at_switch"]
-    for (source, tier, goal, matched), part in observed.groupby(group_columns, sort=True):
-        quality = part["last_relative_goal_quality"].to_numpy(dtype=float)
-        best_quality = part["best_relative_goal_quality"].to_numpy(dtype=float)
-        q_values = part["relative_goal_q"].to_numpy(dtype=float)
-        q_low, q_high = bootstrap_mean(q_values, n_boot, rng)
-        quality_low, quality_high = bootstrap_mean(quality, n_boot, rng)
-        best_quality_low, best_quality_high = bootstrap_mean(best_quality, n_boot, rng)
-        rows.append({
-            "analysis_schema_version": 1,
-            "source": str(source),
-            "resource_tier": int(tier),
-            "goal_id": int(goal),
-            "matched_at_switch": int(matched),
-            "biscuit_count": int(len(part)),
-            "goal_achieved_count_diagnostic": int(part["goal_achieved"].fillna(0).sum()),
-            "completed_count_diagnostic": int(part["trajectory_complete"].sum()),
-            "fixed_slot_integrity_violations_diagnostic": int(
+class OnlineMean:
+    """Mergeable mean/variance with a bounded bootstrap sample buffer."""
+
+    def __init__(self):
+        self.count = 0
+        self.mean = 0.0
+        self.m2 = 0.0
+        self.samples = array("d")
+
+    def update(self, values: np.ndarray) -> None:
+        values = np.asarray(values, dtype=np.float64)
+        values = values[np.isfinite(values)]
+        if values.size == 0:
+            return
+
+        batch_count = int(values.size)
+        batch_mean = float(values.mean())
+        batch_m2 = float(np.square(values - batch_mean).sum())
+        if self.count == 0:
+            self.count = batch_count
+            self.mean = batch_mean
+            self.m2 = batch_m2
+        else:
+            combined_count = self.count + batch_count
+            delta = batch_mean - self.mean
+            self.m2 += (
+                batch_m2
+                + delta * delta * self.count * batch_count / combined_count
+            )
+            self.mean += delta * batch_count / combined_count
+            self.count = combined_count
+
+        if self.samples is not None:
+            if self.count <= BOOT_MAX_N:
+                self.samples.extend(float(value) for value in values)
+            else:
+                # Once the group is large, keep exact moments but release
+                # individual values; the prior analysis also used a normal CI.
+                self.samples = None
+
+    def confidence_interval(self, n_boot: int, rng: np.random.Generator):
+        if self.count < 2:
+            return np.nan, np.nan
+        if self.samples is not None:
+            values = np.frombuffer(self.samples, dtype=np.float64)
+            return bootstrap_mean(values, n_boot, rng)
+        variance = self.m2 / (self.count - 1)
+        half_width = 1.959963984540054 * np.sqrt(variance / self.count)
+        return float(self.mean - half_width), float(self.mean + half_width)
+
+
+class TransitionAccumulator:
+    """Accumulate per-file episode values directly into graph-ready groups."""
+
+    def __init__(self):
+        self.groups: dict[tuple, dict] = {}
+
+    def update(self, episodes: pd.DataFrame) -> None:
+        if episodes.empty:
+            return
+        observed = episodes.loc[episodes["matched_at_switch"].ge(0)]
+        group_columns = [
+            "source", "resource_tier", "goal_id", "matched_at_switch"
+        ]
+        for key, part in observed.groupby(group_columns, sort=True):
+            key = (str(key[0]), int(key[1]), int(key[2]), int(key[3]))
+            state = self.groups.setdefault(key, {
+                "count": 0,
+                "goal_achieved_count": 0,
+                "completed_count": 0,
+                "fixed_slot_integrity_violations": 0,
+                "bg_spent_sum": 0.0,
+                "bl_spent_sum": 0.0,
+                "last_quality": OnlineMean(),
+                "best_quality": OnlineMean(),
+                "relative_q": OnlineMean(),
+            })
+            state["count"] += int(len(part))
+            state["goal_achieved_count"] += int(
+                pd.to_numeric(part["goal_achieved"], errors="coerce")
+                .fillna(0).sum()
+            )
+            state["completed_count"] += int(part["trajectory_complete"].sum())
+            state["fixed_slot_integrity_violations"] += int(
                 (~part["fixed_slot_integrity"].astype(bool)).sum()
-            ),
-            "last_relative_goal_quality_mean": float(np.nanmean(quality)),
-            "last_relative_goal_quality_ci95_low": quality_low,
-            "last_relative_goal_quality_ci95_high": quality_high,
-            "best_relative_goal_quality_mean": float(np.nanmean(best_quality)),
-            "best_relative_goal_quality_ci95_low": best_quality_low,
-            "best_relative_goal_quality_ci95_high": best_quality_high,
-            "relative_goal_q_mean": float(np.nanmean(q_values)),
-            "relative_goal_q_ci95_low": q_low,
-            "relative_goal_q_ci95_high": q_high,
-            "bg_spent_mean": float(part["bg_spent"].mean()),
-            "bl_spent_mean": float(part["bl_spent"].mean()),
-        })
-        print(
-            f"{source} tier={tier} goal={goal} switch_matched={matched}: "
-            f"n={len(part):,}, quality={np.mean(quality):.4f}, "
-            f"relative_Q={np.mean(q_values):.4f}, "
-            f"completed={int(part['trajectory_complete'].sum()):,}",
-            flush=True,
-        )
-    return pd.DataFrame(rows)
+            )
+            state["bg_spent_sum"] += float(part["bg_spent"].sum())
+            state["bl_spent_sum"] += float(part["bl_spent"].sum())
+            state["last_quality"].update(
+                part["last_relative_goal_quality"].to_numpy(dtype=float)
+            )
+            state["best_quality"].update(
+                part["best_relative_goal_quality"].to_numpy(dtype=float)
+            )
+            state["relative_q"].update(
+                part["relative_goal_q"].to_numpy(dtype=float)
+            )
+
+    def to_frame(self, n_boot: int, seed: int) -> pd.DataFrame:
+        if not self.groups:
+            return pd.DataFrame(columns=SUMMARY_COLUMNS)
+        rng = np.random.default_rng(seed)
+        rows = []
+        for (source, tier, goal, matched), state in sorted(self.groups.items()):
+            last = state["last_quality"]
+            best = state["best_quality"]
+            relative_q = state["relative_q"]
+            last_low, last_high = last.confidence_interval(n_boot, rng)
+            best_low, best_high = best.confidence_interval(n_boot, rng)
+            q_low, q_high = relative_q.confidence_interval(n_boot, rng)
+            count = state["count"]
+            rows.append({
+                "analysis_schema_version": 1,
+                "source": source,
+                "resource_tier": tier,
+                "goal_id": goal,
+                "matched_at_switch": matched,
+                "biscuit_count": count,
+                "goal_achieved_count_diagnostic": state["goal_achieved_count"],
+                "completed_count_diagnostic": state["completed_count"],
+                "fixed_slot_integrity_violations_diagnostic":
+                    state["fixed_slot_integrity_violations"],
+                "last_relative_goal_quality_mean": last.mean,
+                "last_relative_goal_quality_ci95_low": last_low,
+                "last_relative_goal_quality_ci95_high": last_high,
+                "best_relative_goal_quality_mean": best.mean,
+                "best_relative_goal_quality_ci95_low": best_low,
+                "best_relative_goal_quality_ci95_high": best_high,
+                "relative_goal_q_mean": relative_q.mean,
+                "relative_goal_q_ci95_low": q_low,
+                "relative_goal_q_ci95_high": q_high,
+                "bg_spent_mean": state["bg_spent_sum"] / count,
+                "bl_spent_mean": state["bl_spent_sum"] / count,
+            })
+            print(
+                f"{source} tier={tier} goal={goal} switch_matched={matched}: "
+                f"n={count:,}, quality={last.mean:.4f}, "
+                f"relative_Q={relative_q.mean:.4f}, "
+                f"completed={state['completed_count']:,}",
+                flush=True,
+            )
+        return pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
+
+
+def summarize(episodes: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
+    """Compatibility helper for tests or callers with one in-memory episode frame."""
+    accumulator = TransitionAccumulator()
+    accumulator.update(episodes)
+    return accumulator.to_frame(n_boot, seed)
 
 
 def _plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: str,
@@ -368,20 +471,17 @@ def run_local(args) -> pd.DataFrame:
         (args.general_dir, "biscuit_tier_*_goal_*_merged.csv", "general"),
         (args.fixed1_dir, "fixed_1_tier_*_goal_*.csv", "fixed_1"),
     ]
-    pieces = []
+    accumulator = TransitionAccumulator()
     for directory, pattern, source in specs:
         paths = _local_files(directory, pattern)
         print(f"{source}: {len(paths)} input CSV(s)", flush=True)
         for index, path in enumerate(paths, 1):
             print(f"  [{index}/{len(paths)}] processing {path}", flush=True)
             part = process_file_streaming(path, source)
-            if not part.empty:
-                pieces.append(part)
+            accumulator.update(part)
             del part
             gc.collect()
-    if not pieces:
-        return pd.DataFrame()
-    return pd.concat(pieces, ignore_index=True)
+    return accumulator.to_frame(args.bootstrap, args.seed)
 
 
 def run_huggingface(args) -> pd.DataFrame:
@@ -424,7 +524,7 @@ def run_huggingface(args) -> pd.DataFrame:
             f"refusing to download without a size check: {missing_sizes[:5]}"
         )
 
-    pieces = []
+    accumulator = TransitionAccumulator()
     reserve_bytes = int(args.disk_reserve_gb * (1024 ** 3))
     stage_root = Path(args.staging_dir)
     stage_root.mkdir(parents=True, exist_ok=True)
@@ -467,8 +567,7 @@ def run_huggingface(args) -> pd.DataFrame:
                         f"reserve after downloading {filename}; cleaning staging and aborting."
                     )
                 part = process_file_streaming(local_path, source)
-                if not part.empty:
-                    pieces.append(part)
+                accumulator.update(part)
                 del part
             finally:
                 if one_file_dir.exists():
@@ -482,8 +581,7 @@ def run_huggingface(args) -> pd.DataFrame:
             remote_path = f"datasets/{args.repo_id}/{filename}"
             with fs.open(remote_path, "r") as remote_file:
                 part = process_file_streaming(remote_file, source)
-                if not part.empty:
-                    pieces.append(part)
+                accumulator.update(part)
                 del part
             gc.collect()
 
@@ -492,9 +590,7 @@ def run_huggingface(args) -> pd.DataFrame:
             f"  file staging cleaned; free disk={remaining / (1024**3):.2f} GiB",
             flush=True,
         )
-    if not pieces:
-        return pd.DataFrame()
-    return pd.concat(pieces, ignore_index=True)
+    return accumulator.to_frame(args.bootstrap, args.seed)
 
 
 def main():
@@ -522,17 +618,14 @@ def main():
     if args.repo_id:
         if args.tier is None:
             parser.error("--tier is required with --repo-id")
-        episodes = run_huggingface(args)
+        summary = run_huggingface(args)
     else:
-        episodes = run_local(args)
-    if episodes.empty:
+        summary = run_local(args)
+    if summary.empty:
         print(
             "No observed transition samples in this tier; writing an empty tier summary.",
             flush=True,
         )
-        summary = pd.DataFrame(columns=SUMMARY_COLUMNS)
-    else:
-        summary = summarize(episodes, args.bootstrap, args.seed)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     summary.to_csv(output, index=False, float_format="%.10g", lineterminator="\n")
