@@ -410,7 +410,8 @@ def _plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: s
     n_series = max(1, len(tiers) * len(sources))
     total_width = 0.82
     bar_width = total_width / n_series
-    colors = {"general": "#4C78A8", "fixed_1": "#F58518"}
+    palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    colors = {"general": palette[0], "fixed_1": palette[1]}
 
     for goal in range(10):
         ax = axes.flat[goal]
