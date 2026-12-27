@@ -61,9 +61,15 @@ def analyze_fixed(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFram
         bl = group["bl_spent"].to_numpy(dtype=float)
         score = group["biscuit_score"].to_numpy(dtype=float)
         switch = group["matched_at_switch"].to_numpy(dtype=float)
+        goal_progress = group["goal_progress"].to_numpy(dtype=float)
+        best_goal_progress = group["best_goal_progress"].to_numpy(dtype=float)
+        mcts_reward = group["mcts_reward"].to_numpy(dtype=float)
 
         success_rate = float(np.nanmean(achieved))
         success_lo, success_hi = bootstrap_ci(achieved, n_boot, rng)
+        progress_lo, progress_hi = bootstrap_ci(goal_progress, n_boot, rng)
+        best_progress_lo, best_progress_hi = bootstrap_ci(best_goal_progress, n_boot, rng)
+        reward_lo, reward_hi = bootstrap_ci(mcts_reward, n_boot, rng)
         bg_lo, bg_hi = bootstrap_ci(bg, n_boot, rng)
         bl_lo, bl_hi = bootstrap_ci(bl, n_boot, rng)
         total = len(biscuits[
@@ -77,9 +83,22 @@ def analyze_fixed(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFram
             "group_label": f"{comparison_group} fixed-slot cohort",
             "biscuit_count": len(group),
             "biscuit_pct": round(len(group) / total * 100, 1) if total else np.nan,
+            "success_count": int(np.nansum(achieved)),
+            "partial_progress_count": int(np.count_nonzero(
+                (goal_progress > 0.0) & (goal_progress < 1.0)
+            )),
             "success_rate": success_rate,
             "success_ci95_low": success_lo,
             "success_ci95_high": success_hi,
+            "goal_progress_mean": float(np.nanmean(goal_progress)),
+            "goal_progress_ci95_low": max(0.0, progress_lo) if np.isfinite(progress_lo) else np.nan,
+            "goal_progress_ci95_high": min(1.0, progress_hi) if np.isfinite(progress_hi) else np.nan,
+            "best_goal_progress_mean": float(np.nanmean(best_goal_progress)),
+            "best_goal_progress_ci95_low": max(0.0, best_progress_lo) if np.isfinite(best_progress_lo) else np.nan,
+            "best_goal_progress_ci95_high": min(1.0, best_progress_hi) if np.isfinite(best_progress_hi) else np.nan,
+            "mcts_reward_mean": float(np.nanmean(mcts_reward)),
+            "mcts_reward_ci95_low": reward_lo,
+            "mcts_reward_ci95_high": reward_hi,
             "bg_spent_mean": float(np.nanmean(bg)),
             "bg_spent_ci95_low": bg_lo,
             "bg_spent_ci95_high": bg_hi,

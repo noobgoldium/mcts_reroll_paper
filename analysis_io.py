@@ -82,12 +82,27 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         "success_ci95_low", "success_ci95_high",
         "bg_spent_mean", "bg_spent_ci95_low", "bg_spent_ci95_high",
         "bl_spent_mean", "bl_spent_ci95_low", "bl_spent_ci95_high", "score_mean",
+        "success_count", "partial_progress_count",
+        "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
+        "best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high",
+        "mcts_reward_mean", "mcts_reward_ci95_low", "mcts_reward_ci95_high",
     ]
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
     _validate_integer_domain(df, "resource_tier", 0, 4, path)
     if (df["biscuit_count"] < 0).any():
         raise ValueError(f"{path}: biscuit_count cannot be negative")
+    for count_column in ("success_count", "partial_progress_count"):
+        if count_column in df.columns:
+            values = df[count_column].dropna().to_numpy(dtype=float)
+            if (
+                not np.isfinite(values).all()
+                or not np.equal(values, np.floor(values)).all()
+                or (values < 0).any()
+            ):
+                raise ValueError(f"{path}: {count_column} must contain non-negative integers")
+            if (df[count_column].dropna() > df.loc[df[count_column].notna(), "biscuit_count"]).any():
+                raise ValueError(f"{path}: {count_column} cannot exceed biscuit_count")
     for column in ("success_rate", "success_ci95_low", "success_ci95_high"):
         vals = df[column].dropna()
         if ((vals < -1e-9) | (vals > 1.0 + 1e-9)).any():
@@ -98,6 +113,31 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         ci.loc[valid, "success_rate"] > ci.loc[valid, "success_ci95_high"]
     ).any():
         raise ValueError(f"{path}: Q1 success CI bounds must satisfy low <= rate <= high")
+
+    progress_fields = (
+        "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
+        "best_goal_progress_mean", "best_goal_progress_ci95_low",
+        "best_goal_progress_ci95_high",
+    )
+    for column in progress_fields:
+        if column in df.columns:
+            values = df[column].dropna()
+            if ((values < -1e-9) | (values > 1.0 + 1e-9)).any():
+                raise ValueError(f"{path}: {column} must be within [0, 1]")
+    for mean_column, low_column, high_column in (
+        ("goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high"),
+        ("best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high"),
+    ):
+        if all(column in df.columns for column in (mean_column, low_column, high_column)):
+            bounds = df[[low_column, mean_column, high_column]]
+            ok = bounds.notna().all(axis=1)
+            if (bounds.loc[ok, low_column] > bounds.loc[ok, mean_column]).any() or (
+                bounds.loc[ok, mean_column] > bounds.loc[ok, high_column]
+            ).any():
+                raise ValueError(f"{path}: {mean_column} CI must satisfy low <= mean <= high")
+    for column in ("mcts_reward_mean", "mcts_reward_ci95_low", "mcts_reward_ci95_high"):
+        if column in df.columns and (df[column].dropna() < 0).any():
+            raise ValueError(f"{path}: {column} cannot be negative")
     keys = ["goal_id", "resource_tier", "comparison_group"]
     if df.duplicated(keys).any():
         sample = df.loc[df.duplicated(keys, keep=False), keys].head(5).to_dict("records")

@@ -8,7 +8,9 @@ from analysis_io import (
     read_q2_summary,
     write_analysis_csv,
 )
-from plot_results import plot_q1, plot_q2
+from mcts_csv_schema import expected_header
+from plot_results import plot_q1, plot_q1_progress, plot_q2
+from q1_matched_at_switch_analysis import aggregate_file, analyze
 from q2_regression import summarize_curve
 
 
@@ -23,6 +25,17 @@ def _q1_rows():
             "success_rate": rate,
             "success_ci95_low": rate - 0.05,
             "success_ci95_high": rate + 0.05,
+            "success_count": int(rate * 100),
+            "partial_progress_count": 60,
+            "goal_progress_mean": 0.60 if group == "switch_1" else 0.75,
+            "goal_progress_ci95_low": 0.56 if group == "switch_1" else 0.71,
+            "goal_progress_ci95_high": 0.64 if group == "switch_1" else 0.79,
+            "best_goal_progress_mean": 0.70 if group == "switch_1" else 0.82,
+            "best_goal_progress_ci95_low": 0.66 if group == "switch_1" else 0.78,
+            "best_goal_progress_ci95_high": 0.74 if group == "switch_1" else 0.86,
+            "mcts_reward_mean": 1.2 if group == "switch_1" else 2.0,
+            "mcts_reward_ci95_low": 1.1 if group == "switch_1" else 1.9,
+            "mcts_reward_ci95_high": 1.3 if group == "switch_1" else 2.1,
             "bg_spent_mean": 100.0,
             "bg_spent_ci95_low": 90.0,
             "bg_spent_ci95_high": 110.0,
@@ -39,9 +52,13 @@ def test_q1_v2_roundtrip_and_plot(tmp_path):
     write_analysis_csv(_q1_rows(), path, "q1")
     loaded = read_q1_summary(path)
     assert set(loaded["comparison_group"]) == {"switch_1", "switch_2"}
+    assert loaded["goal_progress_mean"].tolist() == [0.60, 0.75]
     out = tmp_path / "q1.png"
     plot_q1(loaded, str(out))
     assert out.exists() and out.stat().st_size > 0
+    progress_out = tmp_path / "q1_progress.png"
+    plot_q1_progress(loaded, str(progress_out))
+    assert progress_out.exists() and progress_out.stat().st_size > 0
 
 
 def test_q1_legacy_switch_summary_is_adapted(tmp_path):
@@ -60,6 +77,48 @@ def test_q1_duplicate_summary_key_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="duplicate Q1 summary keys"):
         read_q1_summary(path)
 
+
+
+def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_path):
+    import csv
+
+    path = tmp_path / "biscuit_tier_0_goal_0.csv"
+    header = expected_header("general")
+    rows = []
+    for step, progress, score in ((0, 0.25, 80.0), (1, 0.75, 120.0)):
+        row = {column: "0" for column in header}
+        row.update({
+            "progress": str(progress),
+            "goal_id": "0",
+            "resource_tier": "0",
+            "biscuit_id": "77",
+            "matched_at_switch": "1",
+            "goal_achieved": "0",
+            "bg_spent": str(step),
+            "bl_spent": "1",
+            "decision_step": str(step),
+            "terminal_reason": "2" if step == 1 else "0",
+            "biscuit_score": str(score),
+        })
+        rows.append(row)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    biscuits = aggregate_file(str(path), schema_kind="general")
+    assert len(biscuits) == 1
+    assert biscuits.loc[0, "goal_progress"] == pytest.approx(0.75)
+    assert biscuits.loc[0, "best_goal_progress"] == pytest.approx(0.75)
+    # compute_reward = (2 * progress)^3 + (biscuit_score / 200) * 0.1
+    assert biscuits.loc[0, "mcts_reward"] == pytest.approx(3.435)
+
+    biscuits["source"] = "general"
+    summary = analyze(biscuits, n_boot=0, seed=42)
+    assert int(summary.loc[0, "success_count"]) == 0
+    assert int(summary.loc[0, "partial_progress_count"]) == 1
+    assert summary.loc[0, "goal_progress_mean"] == pytest.approx(0.75)
+    assert summary.loc[0, "mcts_reward_mean"] == pytest.approx(3.435)
 
 def _q2_events():
     rows = []

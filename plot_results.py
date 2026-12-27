@@ -193,6 +193,108 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
     print(f"Q1 그래프 저장: {out_path}")
 
 
+def plot_q1_progress(df: pd.DataFrame, out_path: str) -> None:
+    """Plot the mean fraction of required goal slots matched at the final state."""
+    required = {
+        "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
+        "biscuit_count", "goal_id", "resource_tier", "comparison_group",
+    }
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Q1 progress summary missing columns: {sorted(missing)}")
+
+    groups = _q1_groups(df)
+    goals = sorted(df["goal_id"].unique())
+    tiers = list(range(5))
+    ncols = 5
+    nrows = max(1, (len(goals) + ncols - 1) // ncols)
+    fig, axes = plt.subplots(
+        nrows, ncols, figsize=(14, 5.5 * nrows),
+        sharey=False, squeeze=False, constrained_layout=True,
+    )
+    fig.suptitle(
+        "Q1 — Mean terminal goal progress\n(fraction of required target slots matched)",
+        fontsize=13, fontweight="bold", color=TEXT_PRI,
+    )
+
+    bar_w = min(0.35, 0.82 / len(groups))
+    x = np.arange(len(tiers))
+    lookup = df.set_index(
+        ["goal_id", "resource_tier", "comparison_group"], verify_integrity=True
+    )
+    for idx, goal in enumerate(goals):
+        row, col = divmod(idx, ncols)
+        ax = axes[row][col]
+        for group_idx, group_name in enumerate(groups):
+            heights, lo_errs, hi_errs, labels = [], [], [], []
+            for tier in tiers:
+                key = (goal, tier, group_name)
+                if key not in lookup.index:
+                    heights.append(np.nan)
+                    lo_errs.append(0.0)
+                    hi_errs.append(0.0)
+                    labels.append("")
+                    continue
+                record = lookup.loc[key]
+                mean = float(record["goal_progress_mean"])
+                lo = record["goal_progress_ci95_low"]
+                hi = record["goal_progress_ci95_high"]
+                lo_errs.append(max(0.0, mean - float(lo)) if pd.notna(lo) else 0.0)
+                hi_errs.append(max(0.0, float(hi) - mean) if pd.notna(hi) else 0.0)
+                heights.append(mean)
+                labels.append(f"{mean * 100:.1f}%\nn={int(record['biscuit_count']):,}")
+
+            offset = bar_w * (group_idx - (len(groups) - 1) / 2)
+            label, color = Q1_GROUPS.get(group_name, (group_name, "#777777"))
+            bars = ax.bar(
+                x + offset, heights, bar_w * 0.84,
+                color=color, alpha=0.88, label=label, zorder=3,
+            )
+            ax.errorbar(
+                x + offset, heights, yerr=[lo_errs, hi_errs],
+                fmt="none", color=TEXT_PRI, linewidth=0.8, capsize=2, zorder=4,
+            )
+            for bar, height, text_label in zip(bars, heights, labels):
+                if np.isfinite(height):
+                    ax.text(
+                        bar.get_x() + bar.get_width() / 2,
+                        min(1.045, height + 0.018),
+                        text_label, ha="center", va="bottom",
+                        fontsize=5.2, color=TEXT_PRI,
+                    )
+        ax.set_title(f"Goal {goal}", fontweight="bold")
+        ax.set_xticks(x)
+        ax.set_xticklabels([f"T{tier}" for tier in tiers])
+        ax.set_xlabel("Resource tier")
+        ax.set_ylabel("Mean terminal goal progress")
+        ax.set_ylim(0, 1.08)
+        ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(xmax=1, decimals=0))
+
+    for idx in range(len(goals), nrows * ncols):
+        row, col = divmod(idx, ncols)
+        axes[row][col].set_visible(False)
+    handles = [
+        mpatches.Patch(
+            color=Q1_GROUPS.get(group, (group, "#777777"))[1],
+            label=Q1_GROUPS.get(group, (group, "#777777"))[0],
+        )
+        for group in groups
+    ]
+    fig.legend(
+        handles=handles, loc="lower center", ncol=max(1, len(handles)),
+        frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.02),
+    )
+    fig.text(
+        0.5, -0.045,
+        "Progress is the terminal matched-slot fraction, not the binary success flag; "
+        "error bars are 95% CI.",
+        ha="center", fontsize=7.5, color=TEXT_SEC,
+    )
+    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Q1 진행도 그래프 저장: {out_path}")
+
+
 def plot_q2(df: pd.DataFrame, out_path: str) -> None:
     """Plot independent source × tier estimates on either Q2 curve axis."""
     x_key = "n_light_remaining" if "n_light_remaining" in df.columns else "x_light_spent"
@@ -340,7 +442,10 @@ def main():
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     if args.q1:
-        plot_q1(read_q1_summary(args.q1), str(out / "q1_plot.png"))
+        q1_df = read_q1_summary(args.q1)
+        plot_q1(q1_df, str(out / "q1_plot.png"))
+        if "goal_progress_mean" in q1_df.columns:
+            plot_q1_progress(q1_df, str(out / "q1_progress_plot.png"))
     if args.q2:
         plot_q2(read_q2_summary(args.q2), str(out / "q2_plot.png"))
 

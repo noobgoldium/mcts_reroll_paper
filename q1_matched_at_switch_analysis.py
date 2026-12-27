@@ -30,7 +30,7 @@ from analysis_io import write_analysis_csv
 REQUIRED = [
     "biscuit_id", "resource_tier", "goal_id", "decision_step",
     "matched_at_switch", "goal_achieved",
-    "bg_spent", "bl_spent", "biscuit_score",
+    "bg_spent", "bl_spent", "biscuit_score", "progress",
 ]
 
 
@@ -51,16 +51,45 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     for col in REQUIRED:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=["biscuit_id", "decision_step", "matched_at_switch"])
+    invalid_progress = (
+        df["progress"].isna()
+        | ~np.isfinite(df["progress"].to_numpy(dtype=float))
+        | (df["progress"] < -1e-6)
+        | (df["progress"] > 1.0 + 1e-6)
+    )
+    if invalid_progress.any():
+        raise ValueError(
+            f"{path}: progress must be finite and within [0, 1]; "
+            f"invalid rows={int(invalid_progress.sum())}"
+        )
 
     key = ["resource_tier", "goal_id", "biscuit_id"]
     # 동일 키가 여러 청크에서 반복되어도 (같은 biscuit 경로) 마지막 단계 행을 선택한다.
     last = df.sort_values("decision_step", kind="stable").groupby(key, sort=False).tail(1)
     achieved = df.groupby(key, sort=False)["goal_achieved"].max().rename("goal_achieved_any")
-    out = last.set_index(key).join(achieved).reset_index()
+    best_progress = df.groupby(key, sort=False)["progress"].max().rename("best_goal_progress_any")
+    out = (
+        last.set_index(key)
+        .join(achieved)
+        .join(best_progress)
+        .reset_index()
+    )
     out["goal_achieved"] = out["goal_achieved_any"]
-    out = out[key + ["matched_at_switch", "goal_achieved", "bg_spent", "bl_spent", "biscuit_score"]]
+    # The raw MCTS CSV already stores terminal progress at every decision state.
+    # Reconstruct the exact reward formula used by compute_reward() without rerunning MCTS.
+    out["goal_progress"] = out["progress"].clip(0.0, 1.0)
+    out["best_goal_progress"] = out["best_goal_progress_any"].clip(0.0, 1.0)
+    out["mcts_reward"] = (
+        np.power(out["goal_progress"] * 2.0, 3.0)
+        + (out["biscuit_score"] / 200.0) * 0.1
+    )
+    out = out[key + [
+        "matched_at_switch", "goal_achieved", "goal_progress",
+        "best_goal_progress", "mcts_reward",
+        "bg_spent", "bl_spent", "biscuit_score",
+    ]]
     out["matched_at_switch"] = out["matched_at_switch"].astype(int)
-    return out.dropna(subset=["goal_achieved"])
+    return out.dropna(subset=["goal_achieved", "goal_progress", "mcts_reward"])
 
 
 def _load_source_records(
@@ -214,9 +243,15 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             bg = part["bg_spent"].to_numpy(dtype=float)
             bl = part["bl_spent"].to_numpy(dtype=float)
             score = part["biscuit_score"].to_numpy(dtype=float)
+            goal_progress = part["goal_progress"].to_numpy(dtype=float)
+            best_goal_progress = part["best_goal_progress"].to_numpy(dtype=float)
+            mcts_reward = part["mcts_reward"].to_numpy(dtype=float)
 
             success_rate = float(np.mean(achieved))
             sr_lo, sr_hi = proportion_ci(achieved)
+            progress_lo, progress_hi = bootstrap_ci(goal_progress, n_boot, rng)
+            best_progress_lo, best_progress_hi = bootstrap_ci(best_goal_progress, n_boot, rng)
+            reward_lo, reward_hi = bootstrap_ci(mcts_reward, n_boot, rng)
             bg_lo, bg_hi = bootstrap_ci(bg, n_boot, rng)
             bl_lo, bl_hi = bootstrap_ci(bl, n_boot, rng)
 
@@ -232,9 +267,22 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 ),
                 "biscuit_count": len(part),
                 "biscuit_pct": round(len(part) / len(all_group) * 100, 1),
+                "success_count": int(np.sum(achieved)),
+                "partial_progress_count": int(np.count_nonzero(
+                    (goal_progress > 0.0) & (goal_progress < 1.0)
+                )),
                 "success_rate": success_rate,
                 "success_ci95_low": sr_lo,
                 "success_ci95_high": sr_hi,
+                "goal_progress_mean": float(np.mean(goal_progress)),
+                "goal_progress_ci95_low": max(0.0, progress_lo) if np.isfinite(progress_lo) else np.nan,
+                "goal_progress_ci95_high": min(1.0, progress_hi) if np.isfinite(progress_hi) else np.nan,
+                "best_goal_progress_mean": float(np.mean(best_goal_progress)),
+                "best_goal_progress_ci95_low": max(0.0, best_progress_lo) if np.isfinite(best_progress_lo) else np.nan,
+                "best_goal_progress_ci95_high": min(1.0, best_progress_hi) if np.isfinite(best_progress_hi) else np.nan,
+                "mcts_reward_mean": float(np.mean(mcts_reward)),
+                "mcts_reward_ci95_low": reward_lo,
+                "mcts_reward_ci95_high": reward_hi,
                 "bg_spent_mean": float(np.nanmean(bg)),
                 "bg_spent_ci95_low": bg_lo,
                 "bg_spent_ci95_high": bg_hi,
@@ -270,14 +318,30 @@ def print_verdict(summary: pd.DataFrame) -> None:
         sr_a = float(a["success_rate"].iloc[0])
         sr_b = float(b["success_rate"].iloc[0])
         diff = sr_b - sr_a
-        winner = "2매칭 전환" if diff > 0.01 else (
-            "1매칭 전환" if diff < -0.01 else "차이 작음"
-        )
+        progress_a = float(a["goal_progress_mean"].iloc[0])
+        progress_b = float(b["goal_progress_mean"].iloc[0])
+        progress_diff = progress_b - progress_a
+        if diff > 0.01:
+            winner = "2매칭 전환 (성공률)"
+        elif diff < -0.01:
+            winner = "1매칭 전환 (성공률)"
+        elif progress_diff > 0.01:
+            winner = "2매칭 전환 (목표 진행도)"
+        elif progress_diff < -0.01:
+            winner = "1매칭 전환 (목표 진행도)"
+        else:
+            winner = "차이 작음"
+        a_count = int(a["success_count"].iloc[0])
+        b_count = int(b["success_count"].iloc[0])
+        a_n = int(a["biscuit_count"].iloc[0])
+        b_n = int(b["biscuit_count"].iloc[0])
         print(
             f"source={source} tier={tier} goal={goal}: "
-            f"1매칭={sr_a:.3f} (n={int(a['biscuit_count'].iloc[0]):,}), "
-            f"2매칭={sr_b:.3f} (n={int(b['biscuit_count'].iloc[0]):,}), "
-            f"diff={diff:+.3f} → {winner}"
+            f"1매칭 성공={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
+            f"진행도={progress_a * 100:.2f}%; "
+            f"2매칭 성공={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
+            f"진행도={progress_b * 100:.2f}%; "
+            f"진행도 차이={progress_diff * 100:+.2f}%p → {winner}"
         )
 
 def main():

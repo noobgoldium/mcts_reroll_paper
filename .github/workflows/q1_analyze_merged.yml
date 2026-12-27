@@ -147,6 +147,7 @@ jobs:
           path: |
             out/q1_switch_summary.csv
             out/q1_plot.png
+            out/q1_progress_plot.png
             out/q1_paired_summary.csv
             out/q1_paired_difference.csv
             out/q1_plot_paired.png
