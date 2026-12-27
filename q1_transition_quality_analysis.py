@@ -244,7 +244,23 @@ def main():
     parser.add_argument("--output", default="out/q1_transition_quality.csv")
     parser.add_argument("--bootstrap", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--plot-summary", default=None,
+                        help="Plot an already combined summary CSV without loading raw data")
     args = parser.parse_args()
+    if args.plot_summary:
+        summary = pd.read_csv(args.plot_summary)
+        out_dir = Path(args.plot_summary).parent
+        plot_metric(summary, "best_relative_goal_quality_mean",
+                    "best_relative_goal_quality_ci95_low",
+                    "best_relative_goal_quality_ci95_high",
+                    "Relative goal quality (0-1)",
+                    "Q1 — Relative goal quality at best observed state",
+                    str(out_dir / "q1_relative_goal_quality.png"))
+        plot_metric(summary, "relative_goal_q_mean", "relative_goal_q_ci95_low",
+                    "relative_goal_q_ci95_high", "Recalculated relative-goal Q proxy",
+                    "Q1 — Recalculated Q from relative goal quality",
+                    str(out_dir / "q1_recalculated_q.png"))
+        return
     records = load_records(args.general_dir, args.fixed1_dir, args.fixed2_dir)
     summary = aggregate(records, args.bootstrap, args.seed)
     if summary.empty:
