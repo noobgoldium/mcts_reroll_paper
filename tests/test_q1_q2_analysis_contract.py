@@ -131,3 +131,44 @@ def test_q2_inconsistent_feynman_reference_is_rejected(tmp_path):
     write_analysis_csv(summary, path, "q2")
     with pytest.raises(ValueError, match="does not match"):
         read_q2_summary(path)
+
+
+def test_q2_spent_axis_summary_roundtrip_and_plot(tmp_path):
+    events = _q2_events()
+    # Four observed consumed-count points per source, with the remaining-count
+    # reference retained as an event-level mean in the summary.
+    events["x_light_spent"] = np.tile(np.arange(1, 5), 3)
+    summary = summarize_curve(
+        events,
+        ["source", "resource_tier", "goal_id", "x_light_spent"],
+        min_episodes=2,
+        n_boot=100,
+        seed=42,
+    )
+    assert "x_light_spent" in summary.columns
+    assert "n_light_remaining" not in summary.columns
+
+    path = tmp_path / "q2_spent.csv"
+    write_analysis_csv(summary, path, "q2")
+    loaded = read_q2_summary(path)
+    assert set(loaded["source"]) == {"general", "fixed_1", "fixed_2"}
+    assert loaded["x_light_spent"].tolist() == sorted(loaded["x_light_spent"].tolist())
+
+    out = tmp_path / "q2_spent.png"
+    plot_q2(loaded, str(out))
+    assert out.exists() and out.stat().st_size > 0
+
+
+def test_q2_summary_rejects_both_curve_axes(tmp_path):
+    events = _q2_events()
+    summary = summarize_curve(
+        events,
+        ["source", "resource_tier", "goal_id", "n_light_remaining"],
+        min_episodes=2,
+        n_boot=100,
+        seed=42,
+    )
+    summary["x_light_spent"] = 1
+    path = tmp_path / "q2_ambiguous.csv"
+    with pytest.raises(ValueError, match="exactly one curve axis"):
+        write_analysis_csv(summary, path, "q2")

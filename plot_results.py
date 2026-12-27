@@ -194,7 +194,12 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
 
 
 def plot_q2(df: pd.DataFrame, out_path: str) -> None:
-    """Plot independent source × tier estimates without connecting sparse x values."""
+    """Plot independent source × tier estimates on either Q2 curve axis."""
+    x_key = "n_light_remaining" if "n_light_remaining" in df.columns else "x_light_spent"
+    if x_key not in df.columns:
+        raise ValueError("Q2 summary needs n_light_remaining or x_light_spent")
+    remaining_axis = x_key == "n_light_remaining"
+
     goals = sorted(df["goal_id"].unique())
     tiers = sorted(df["resource_tier"].unique())
     sources = sorted(df["source"].astype(str).unique())
@@ -205,8 +210,9 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
         nrows, ncols, figsize=(14, 5 * nrows),
         sharey=False, squeeze=False, constrained_layout=True,
     )
+    axis_title = "remaining light-dough count" if remaining_axis else "light-dough rerolls spent"
     fig.suptitle(
-        "Q2 — Slot match score ratio by remaining light-dough count\n"
+        f"Q2 — Slot match score ratio by {axis_title}\n"
         "(source × resource tier × goal spec)",
         fontsize=13, fontweight="bold", color=TEXT_PRI,
     )
@@ -216,13 +222,13 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
         ax = axes[row][col]
         g = df[df["goal_id"] == goal].copy()
 
-        all_n = g["n_light_remaining"].dropna()
-        if not all_n.empty:
-            n_range = np.linspace(float(all_n.min()), float(all_n.max()), 200)
-            root = np.sqrt(np.maximum(n_range, 0.0))
+        all_x = g[x_key].dropna()
+        if remaining_axis and not all_x.empty:
+            x_range = np.linspace(float(all_x.min()), float(all_x.max()), 200)
+            root = np.sqrt(np.maximum(x_range, 0.0))
             feynman = root / (root + 1.0)
             ax.plot(
-                n_range, feynman, color=FEYNMAN_COLOR, linewidth=1.2,
+                x_range, feynman, color=FEYNMAN_COLOR, linewidth=1.2,
                 linestyle="--", label="Feynman baseline", zorder=2,
             )
 
@@ -230,10 +236,21 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
             marker = SOURCE_MARKERS.get(source, "X")
             for tier in tiers:
                 part = g[(g["source"].astype(str) == source) &
-                         (g["resource_tier"] == tier)].sort_values("n_light_remaining")
+                         (g["resource_tier"] == tier)].sort_values(x_key)
                 if part.empty:
                     continue
                 color = TIER_COLORS.get(int(tier), "#777777")
+
+                # On spent-count curves the reference is an observed mean per x,
+                # not a closed-form function of x.
+                if not remaining_axis:
+                    ax.scatter(
+                        part[x_key].to_numpy(dtype=float),
+                        part["mean_feynman_reference"].to_numpy(dtype=float),
+                        marker="x", color=color, s=24, linewidths=1.0,
+                        zorder=3,
+                    )
+
                 for sufficient in (True, False):
                     points = part[part["meets_min_episodes"] == sufficient]
                     if points.empty:
@@ -244,7 +261,7 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
                     lower = np.where(np.isfinite(ci_low), np.maximum(0.0, y - ci_low), 0.0)
                     upper = np.where(np.isfinite(ci_high), np.maximum(0.0, ci_high - y), 0.0)
                     ax.errorbar(
-                        points["n_light_remaining"].to_numpy(dtype=float), y,
+                        points[x_key].to_numpy(dtype=float), y,
                         yerr=np.vstack([lower, upper]),
                         fmt=marker, linestyle="none", color=color,
                         markerfacecolor=color if sufficient else "none",
@@ -253,7 +270,10 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
                     )
 
         ax.set_title(f"Goal {goal}", fontweight="bold")
-        ax.set_xlabel("Remaining light-dough count n")
+        ax.set_xlabel(
+            "Remaining light-dough count n" if remaining_axis
+            else "Light-dough rerolls spent x"
+        )
         ax.set_ylabel("Slot score ratio")
         ax.set_ylim(0, 1.02)
         ax.set_xlim(left=0)
@@ -280,22 +300,29 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
         plt.Line2D([0], [0], marker="o", linestyle="none", color=TEXT_PRI,
                    markerfacecolor="none", markersize=4, label="Insufficient episodes"),
     ]
-    baseline_handle = plt.Line2D(
-        [0], [0], color=FEYNMAN_COLOR, linewidth=1.3,
-        linestyle="--", label="Feynman baseline",
-    )
-    handles = tier_handles + source_handles + sample_handles + [baseline_handle]
+    if remaining_axis:
+        reference_handle = plt.Line2D(
+            [0], [0], color=FEYNMAN_COLOR, linewidth=1.3,
+            linestyle="--", label="Feynman baseline",
+        )
+    else:
+        reference_handle = plt.Line2D(
+            [0], [0], marker="x", linestyle="none", color=TEXT_PRI,
+            markersize=5, label="Mean Feynman reference at observed x",
+        )
+    handles = tier_handles + source_handles + sample_handles + [reference_handle]
     fig.legend(
         handles=handles, loc="lower center", ncol=min(6, len(handles)),
         frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.035),
     )
-    fig.text(
-        0.5, -0.085,
-        "Each marker is one source × tier × remaining-count estimate; points are not interpolated. "
-        "Error bars are episode-bootstrap 95% CI. Color=tier, shape=source, "
-        "filled=minimum episode count reached, open=insufficient sample.",
-        ha="center", fontsize=7.2, color=TEXT_SEC,
+    caption = (
+        "Each marker is one source × tier × observed curve-axis estimate; "
+        "error bars are episode-bootstrap 95% CI. Color=tier, shape=source, "
+        "filled=minimum episode count reached, open=insufficient sample."
     )
+    if not remaining_axis:
+        caption += " X marks show the mean event-level Feynman reference for each spent-count point."
+    fig.text(0.5, -0.085, caption, ha="center", fontsize=7.2, color=TEXT_SEC)
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
     print(f"Q2 그래프 저장: {out_path}")

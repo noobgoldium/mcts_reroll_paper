@@ -17,11 +17,14 @@ Q1_REQUIRED = {
     "goal_id", "resource_tier", "comparison_group", "biscuit_count",
     "success_rate", "success_ci95_low", "success_ci95_high",
 }
-Q2_REQUIRED = {
-    "goal_id", "resource_tier", "source", "n_light_remaining",
-    "episodes", "events", "mean_slot_score_ratio", "score_ci95_low",
-    "score_ci95_high", "mean_feynman_reference", "meets_min_episodes",
+Q2_REQUIRED_COMMON = {
+    "goal_id", "resource_tier", "source", "episodes", "events",
+    "mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
+    "mean_feynman_reference", "meets_min_episodes",
 }
+Q2_AXIS_COLUMNS = {"n_light_remaining", "x_light_spent"}
+# Backward-compatible alias for callers that specifically expect the remaining-count form.
+Q2_REQUIRED = Q2_REQUIRED_COMMON | {"n_light_remaining"}
 Q2_EVENT_REQUIRED = {
     "source", "episode_id", "resource_tier", "goal_id", "biscuit_id",
     "slot", "x_light_spent", "n_light_remaining", "slot_score_ratio",
@@ -102,6 +105,18 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
     return df.sort_values(keys).reset_index(drop=True)
 
 
+def _require_q2_summary_columns(df: pd.DataFrame, path: str) -> str:
+    """Validate common Q2 fields and return the single independent curve axis."""
+    _require_columns(df, Q2_REQUIRED_COMMON, "Q2", path)
+    axes = sorted(Q2_AXIS_COLUMNS.intersection(df.columns))
+    if len(axes) != 1:
+        raise ValueError(
+            f"{path}: Q2 summary must contain exactly one curve axis "
+            f"from {sorted(Q2_AXIS_COLUMNS)}; found {axes}"
+        )
+    return axes[0]
+
+
 def _parse_bool(series: pd.Series, path: str, column: str) -> pd.Series:
     if pd.api.types.is_bool_dtype(series):
         return series.astype(bool)
@@ -113,10 +128,11 @@ def _parse_bool(series: pd.Series, path: str, column: str) -> pd.Series:
 
 
 def read_q2_summary(path: str | Path) -> pd.DataFrame:
-    """Read Q2 curve summary and preserve source identity.
+    """Read either remaining-count (n) or consumed-count (x) Q2 curve summaries.
 
-    Legacy files without source are tagged combined_legacy; they cannot be
-    mistaken for a pure general/fixed experiment.
+    The two curve families have different independent variables. A summary must
+    carry exactly one of n_light_remaining or x_light_spent; Feynman's closed-form
+    threshold can be checked directly only on the remaining-count axis.
     """
     path = str(path)
     df = pd.read_csv(path)
@@ -126,37 +142,53 @@ def read_q2_summary(path: str | Path) -> pd.DataFrame:
             raise ValueError(f"{path}: unsupported Q2 schema_version={versions.tolist()}")
     if "source" not in df.columns:
         df["source"] = "combined_legacy"
-    _require_columns(df, Q2_REQUIRED, "Q2", path)
+
+    axis = _require_q2_summary_columns(df, path)
     numeric = [
-        "goal_id", "resource_tier", "n_light_remaining", "episodes", "events",
-        "mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
-        "mean_feynman_reference", "mean_difference_score_minus_feynman",
+        "goal_id", "resource_tier", "n_light_remaining", "x_light_spent",
+        "episodes", "events", "mean_slot_score_ratio", "score_ci95_low",
+        "score_ci95_high", "mean_feynman_reference",
+        "mean_difference_score_minus_feynman",
         "difference_ci95_low", "difference_ci95_high",
     ]
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
     _validate_integer_domain(df, "resource_tier", 0, 4, path)
-    if not np.isfinite(df["n_light_remaining"]).all() or (df["n_light_remaining"] < 0).any():
-        raise ValueError(f"{path}: n_light_remaining must be finite and non-negative")
+
+    axis_values = df[axis].to_numpy(dtype=float)
+    if (
+        not np.isfinite(axis_values).all()
+        or not np.equal(axis_values, np.floor(axis_values)).all()
+        or (axis_values < 0).any()
+    ):
+        raise ValueError(f"{path}: {axis} must contain finite non-negative integers")
+
     for column in ("episodes", "events"):
         if (df[column] < 0).any():
             raise ValueError(f"{path}: {column} cannot be negative")
-    for column in ("mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
-                   "mean_feynman_reference"):
+    for column in (
+        "mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
+        "mean_feynman_reference",
+    ):
         vals = df[column].dropna()
         if ((vals < -1e-6) | (vals > 1.0 + 1e-6)).any():
             raise ValueError(f"{path}: {column} must be within [0, 1]")
-    df["meets_min_episodes"] = _parse_bool(df["meets_min_episodes"], path, "meets_min_episodes")
-    if "x_light_spent" not in df.columns:
-        expected = feynman_threshold(df["n_light_remaining"].to_numpy(dtype=float))
+
+    df["meets_min_episodes"] = _parse_bool(
+        df["meets_min_episodes"], path, "meets_min_episodes"
+    )
+    if axis == "n_light_remaining":
+        expected = feynman_threshold(axis_values)
         actual = df["mean_feynman_reference"].to_numpy(dtype=float)
         if not np.allclose(actual, expected, rtol=1e-6, atol=1e-6, equal_nan=False):
-            raise ValueError(f"{path}: mean_feynman_reference does not match sqrt(n)/(sqrt(n)+1)")
-    keys = ["source", "goal_id", "resource_tier", "n_light_remaining"]
-    if "x_light_spent" in df.columns:
-        keys.append("x_light_spent")
+            raise ValueError(
+                f"{path}: mean_feynman_reference does not match sqrt(n)/(sqrt(n)+1)"
+            )
+
+    keys = ["source", "goal_id", "resource_tier"]
     if "slot" in df.columns:
-        keys.insert(1, "slot")
+        keys.append("slot")
+    keys.append(axis)
     if df.duplicated(keys).any():
         sample = df.loc[df.duplicated(keys, keep=False), keys].head(5).to_dict("records")
         raise ValueError(f"{path}: duplicate Q2 summary keys {keys}: {sample}")
@@ -173,7 +205,7 @@ def write_analysis_csv(
     if kind == "q1":
         _require_columns(df, Q1_REQUIRED, "Q1 output", str(path))
     elif kind == "q2":
-        _require_columns(df, Q2_REQUIRED, "Q2 output", str(path))
+        _require_q2_summary_columns(df, str(path))
     else:
         raise ValueError(f"unknown analysis kind: {kind}")
     out = df.copy()

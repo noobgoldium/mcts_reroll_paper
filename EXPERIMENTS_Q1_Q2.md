@@ -125,7 +125,8 @@ CI에서는 Q1의 paired output과 재실행 결정론성, Q1 통계 분석, Q2 
 ### Q2 그룹 식별 및 표시
 
 - 곡선 집계 키에 `source`를 포함한다. 값은 `general`, `fixed_1`, `fixed_2`이며 서로 다른 실험 결과를 하나의 선으로 합치지 않는다.
-- Q2 curve CSV의 기본 키는 `source × resource_tier × goal_id × n_light_remaining`이다. 슬롯별 곡선은 여기에 `slot`을 추가한다.
+- Q2 curve CSV는 곡선 종류에 따라 독립 축을 하나만 가진다. 소비량 기준은 `source × resource_tier × goal_id × x_light_spent`, 잔여량 기준은 `source × resource_tier × goal_id × n_light_remaining`이다. 슬롯별 곡선은 각 키에 `slot`을 추가한다. 두 축을 하나의 요약 행에 동시에 넣지 않는다.
+- `curve_by_spent`의 Feynman 비교값은 해당 소비량 지점에서 관측된 이벤트들의 평균 잔여량 기준값이다. `sqrt(n)/(sqrt(n)+1)`의 폐쇄형 기준선은 잔여량 축에서만 직접 그린다.
 - 구버전 CSV에 `source`가 없으면 읽기 호환을 위해 `combined_legacy`로 표시한다. 이 결과를 특정 실험군의 순수 결과로 간주하지 않는다.
 - 그래프는 관측된 잔여 자원 지점과 episode-bootstrap 95% CI를 점/오차 막대로 표시한다. 서로 멀리 떨어진 관측 지점을 선으로 연결해 관측되지 않은 구간까지 연속 추세처럼 보이게 하지 않는다.
 - 색상은 자원 tier, 마커 모양은 source, 마커 채움 여부는 최소 episode 수 충족 여부를 나타낸다.
