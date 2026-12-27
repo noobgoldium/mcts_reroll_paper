@@ -23,7 +23,6 @@ import pandas as pd
 
 from goal_quality import goal_quality_from_frame
 from mcts_csv_schema import validate_header
-from analysis_io import write_analysis_csv
 
 REQUIRED = [
     "biscuit_id", "resource_tier", "goal_id", "decision_step",
@@ -267,8 +266,8 @@ def main():
         raise SystemExit("실제 빛도우 전환(matched_at_switch >= 1) 표본이 없습니다.")
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    write_analysis_csv(summary, str(output), "q1",
-                       sort_by=["goal_id", "resource_tier", "source", "matched_at_switch"])
+    summary.insert(0, "analysis_schema_version", 1)
+    summary.to_csv(output, index=False, float_format="%.10g", lineterminator="\\n")
     plot_metric(summary, "best_relative_goal_quality_mean",
                 "best_relative_goal_quality_ci95_low",
                 "best_relative_goal_quality_ci95_high",
