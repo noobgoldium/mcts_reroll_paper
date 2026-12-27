@@ -557,12 +557,17 @@ struct MCTSTree {
             float best_q = -std::numeric_limits<float>::infinity();
             float q_light_sum = 0.0f;
             int q_light_count = 0;
+            bool has_unvisited_legal_continue = false;
 
             for (int a = 0; a < N_ACTIONS; ++a) {
                 if (!is_action_legal(b, bg, bl, goal, a, light_session_active)) continue;
                 const int ci = node.children[a];
                 rec.legal_mask |= (1 << a);
-                if (ci < 0 || nodes[ci].visits == 0) continue;
+                if (ci < 0 || nodes[ci].visits == 0) {
+                    if (a != ACTION_STOP)
+                        has_unvisited_legal_continue = true;
+                    continue;
+                }
                 const float q = nodes[ci].value / static_cast<float>(nodes[ci].visits);
                 rec.action_visits[static_cast<size_t>(a)] = nodes[ci].visits;
                 if (a >= ACTION_LIGHT_FIRST && a <= ACTION_LIGHT_LAST)
@@ -584,8 +589,10 @@ struct MCTSTree {
             if (q_light_count > 0)
                 rec.q_light_avg = q_light_sum / static_cast<float>(q_light_count);
 
-            if (best_action < 0) {
-                // No visited child: the MCTS policy path is censored, not finished.
+            if (best_action < 0 ||
+                (best_action == ACTION_STOP && has_unvisited_legal_continue)) {
+                // A STOP backed by incomplete legal continuation coverage is
+                // censored, not a valid terminal policy decision.
                 rec.terminal_reason = 3;
                 rec.best_action = -1;
                 recs.push_back(rec);
