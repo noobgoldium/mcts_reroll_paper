@@ -40,7 +40,7 @@ SLOT_COLUMNS = [
     name for slot in range(4)
     for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
 ]
-CHUNK_ROWS = 50_000
+CHUNK_ROWS = 250_000
 BOOT_MAX_N = 20_000
 BOOT_BATCH = 100
 SUMMARY_COLUMNS = [
