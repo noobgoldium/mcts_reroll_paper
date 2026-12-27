@@ -57,6 +57,10 @@ python q1_policy_analysis.py out/q1_policy_tier_0_goal_0.csv \
 
 분석 결과에는 두 정책의 성공률, paired 성공률 차이의 95% bootstrap CI, exact McNemar p-value, 일반도우/빛도우 소비량과 리롤 횟수 및 최종 점수의 paired 차이가 포함된다.
 
+### GitHub Actions의 MCTS 탐색 예산
+
+`MCTS Matrix Simulation`에는 `n_sim` 입력이 추가되었고 기본값은 500이다. 기존 재현성을 위해 기본값은 유지한다. 새 경로 추출은 이 값에 맞춰 `n_sim + 1`단계까지 수행하므로 과거의 고정 200단계 잘림은 없다. 탐색 예산을 늘리면 비스킷당 계산량도 거의 비례해 증가하므로, 전체 tier/goal/청크를 다시 돌리기 전에 작은 파일럿에서 500 → 1,000 → 2,000 순으로 완료 경로 비율과 자원 소비를 확인한다. `n_sim`은 `experiment=mcts`에만 적용되고, 직접 정책 시뮬레이션인 `q1_compare`에는 적용되지 않는다.
+
 ### GitHub Actions
 
 `MCTS Matrix Simulation` workflow_dispatch에서 `experiment=q1_compare`를 선택한다. 나머지 tier/goals/chunks/chunk_size/seed 설정은 기존 매트릭스 실행과 같다. 각 matrix artifact에는 해당 청크의 Q1 paired CSV가 들어간다. 모든 CSV를 한 디렉터리에 모은 뒤 `q1_policy_analysis.py`에 전달한다.

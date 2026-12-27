@@ -26,7 +26,7 @@ on:
         required: true
         default: "20261123"
       n_sim:
-        description: "비스킷별 MCTS simulation 수"
+        description: "비스킷별 MCTS simulation 수 (experiment=mcts에서만 사용, 기본 500)"
         required: true
         default: "500"
       experiment:
@@ -129,7 +129,7 @@ jobs:
             timeout --signal=TERM --kill-after=5m 120m ./mcts_engine \
               --tier "$TIER" --goal "$GOAL" \
               --id_start "$ID_START" --id_end "$ID_END" \
-              --seed "$SEED" --n_sim "$N_SIM" --q1_compare \
+              --seed "$SEED" --q1_compare \
               --q1_out "out/q1_policy_tier_${TIER}_goal_${GOAL}_chunk_${CHUNK}.csv"
           else
             timeout --signal=TERM --kill-after=5m 120m ./mcts_engine \
