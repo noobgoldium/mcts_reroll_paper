@@ -506,6 +506,17 @@ def run_local(args) -> pd.DataFrame:
     return accumulator.to_frame(args.bootstrap, args.seed)
 
 
+def _huggingface_source_patterns(tier: int, include_fixed2: bool) -> list[tuple[str, str]]:
+    """Return the selected trajectory sources for one tier."""
+    patterns = [
+        (f"merged_v3/general/biscuit_tier_{tier}_goal_*_merged.csv", "general"),
+        (f"merged_v3/fixed/fixed_1_tier_{tier}_goal_*.csv", "fixed_1"),
+    ]
+    if include_fixed2:
+        patterns.append((f"merged_v3/fixed/fixed_2_tier_{tier}_goal_*.csv", "fixed_2"))
+    return patterns
+
+
 def run_huggingface(args) -> pd.DataFrame:
     from huggingface_hub import HfApi, HfFileSystem, hf_hub_download
 
@@ -513,12 +524,7 @@ def run_huggingface(args) -> pd.DataFrame:
     api = HfApi(token=token)
     all_files = api.list_repo_files(args.repo_id, repo_type="dataset")
     tier = int(args.tier)
-    patterns = [
-        (f"merged_v3/general/biscuit_tier_{tier}_goal_*_merged.csv", "general"),
-        (f"merged_v3/fixed/fixed_1_tier_{tier}_goal_*.csv", "fixed_1"),
-    ]
-    if args.include_fixed2:
-        patterns.append((f"merged_v3/fixed/fixed_2_tier_{tier}_goal_*.csv", "fixed_2"))
+    patterns = _huggingface_source_patterns(tier, args.include_fixed2)
     matches = []
     for pattern, source in patterns:
         for filename in sorted(all_files):
