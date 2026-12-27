@@ -371,13 +371,13 @@ def run_huggingface(args) -> pd.DataFrame:
     all_files = api.list_repo_files(args.repo_id, repo_type="dataset")
     tier = int(args.tier)
     patterns = [
-        ("merged_v3/general/biscuit_tier_*_goal_*_merged.csv", "general"),
-        ("merged_v3/fixed/fixed_1_tier_*_goal_*.csv", "fixed_1"),
+        (f"merged_v3/general/biscuit_tier_{tier}_goal_*_merged.csv", "general"),
+        (f"merged_v3/fixed/fixed_1_tier_{tier}_goal_*.csv", "fixed_1"),
     ]
     matches = []
     for pattern, source in patterns:
         for filename in sorted(all_files):
-            if fnmatch.fnmatch(filename, pattern.replace("*", "*").replace("_tier_*_", f"_tier_{tier}_")):
+            if fnmatch.fnmatch(filename, pattern):
                 matches.append((filename, source))
     if not matches:
         raise FileNotFoundError(
@@ -386,15 +386,19 @@ def run_huggingface(args) -> pd.DataFrame:
 
     # Resolve remote file sizes before downloading, so a file too large for the
     # runner is rejected before consuming the remaining disk.
-    info_by_path = {}
-    try:
-        infos = api.get_paths_info(
-            args.repo_id, paths=[filename for filename, _ in matches], repo_type="dataset"
+    infos = api.get_paths_info(
+        args.repo_id, paths=[filename for filename, _ in matches], repo_type="dataset"
+    )
+    info_by_path = {
+        getattr(info, "path", ""): int(getattr(info, "size", 0) or 0)
+        for info in infos
+    }
+    missing_sizes = [filename for filename, _ in matches if info_by_path.get(filename, 0) <= 0]
+    if missing_sizes:
+        raise RuntimeError(
+            "Disk preflight cannot determine the sizes of these files; "
+            f"refusing to download without a size check: {missing_sizes[:5]}"
         )
-        for info in infos:
-            info_by_path[getattr(info, "path", "")] = int(getattr(info, "size", 0) or 0)
-    except Exception as exc:
-        print(f"WARNING: could not read remote file sizes for preflight: {exc}", flush=True)
 
     pieces = []
     reserve_bytes = int(args.disk_reserve_gb * (1024 ** 3))
@@ -416,12 +420,6 @@ def run_huggingface(args) -> pd.DataFrame:
                 f"{required / (1024**3):.2f} GiB including reserve; "
                 f"only {free / (1024**3):.2f} GiB free."
             )
-        if not size and free < reserve_bytes:
-            raise OSError(
-                f"Disk reserve reached before downloading {filename}: "
-                f"{free / (1024**3):.2f} GiB free."
-            )
-
         # Use a dedicated local_dir, not the global HF blob cache followed by
         # copy2(). Remove the entire staging directory after each file.
         one_file_dir = stage_root / f"file_{index:03d}"
@@ -437,6 +435,12 @@ def run_huggingface(args) -> pd.DataFrame:
                 token=token,
                 local_dir=str(one_file_dir),
             ))
+            free_after_download = shutil.disk_usage(stage_root).free
+            if free_after_download < reserve_bytes:
+                raise OSError(
+                    f"Free disk fell below the {args.disk_reserve_gb:.2f} GiB "
+                    f"reserve after downloading {filename}; cleaning staging and aborting."
+                )
             part = process_file_streaming(local_path, source)
             if not part.empty:
                 pieces.append(part)
