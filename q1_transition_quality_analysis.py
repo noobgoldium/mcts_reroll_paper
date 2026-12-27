@@ -129,6 +129,10 @@ def aggregate(frame: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     best_idx = frame.groupby(keys, sort=False)["goal_quality"].idxmax()
     best = frame.loc[best_idx].copy()
     last = frame.groupby(keys, sort=False).tail(1).copy()
+    integrity_all = (
+        frame.groupby(keys, sort=False)["fixed_slot_integrity"]
+        .all().rename("fixed_slot_integrity_all").reset_index()
+    )
     keep = [
         "matched_at_switch", "goal_achieved", "terminal_reason",
         "bg_spent", "bl_spent", "progress", "fixed_slot_integrity",
@@ -136,7 +140,7 @@ def aggregate(frame: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     episodes = last[keys + keep].merge(
         best[keys + ["goal_quality", "biscuit_score", "decision_step"]],
         on=keys, suffixes=("_last", "_best"), validate="one_to_one",
-    )
+    ).merge(integrity_all, on=keys, validate="one_to_one")
     episodes = episodes.rename(columns={
         "goal_quality": "best_relative_goal_quality",
         "biscuit_score": "score_at_best_quality",
@@ -174,7 +178,7 @@ def aggregate(frame: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             "goal_achieved_count_diagnostic": int(part["goal_achieved_last"].fillna(0).sum()),
             "completed_count_diagnostic": int(part["trajectory_complete"].sum()),
             "fixed_slot_integrity_violations_diagnostic": int(
-                (~part["fixed_slot_integrity_last"].astype(bool)).sum()
+                (~part["fixed_slot_integrity_all"].astype(bool)).sum()
             ),
             "best_relative_goal_quality_mean": float(np.nanmean(quality)),
             "best_relative_goal_quality_ci95_low": glo,
@@ -226,7 +230,13 @@ def plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: st
         if mean_col == "best_relative_goal_quality_mean":
             ax.set_ylim(0, 1.02)
         ax.grid(alpha=0.25)
-    handles, labels = axes.flat[0].get_legend_handles_labels()
+    handles, labels = [], []
+    for ax in axes.flat:
+        h, lab = ax.get_legend_handles_labels()
+        for handle, label in zip(h, lab):
+            if label not in labels:
+                handles.append(handle)
+                labels.append(label)
     if handles:
         fig.legend(handles, labels, loc="outside lower center", ncol=6, fontsize=7)
     fig.suptitle(title, fontsize=14, fontweight="bold")
