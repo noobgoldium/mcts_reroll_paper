@@ -497,6 +497,8 @@ def main():
     parser.add_argument("--bootstrap", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--plot-summary", default=None)
+    parser.add_argument("--no-plots", action="store_true",
+                        help="Write the summary only; render plots after tier summaries are combined")
     args = parser.parse_args()
 
     if args.plot_summary:
@@ -517,18 +519,19 @@ def main():
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     summary.to_csv(output, index=False, float_format="%.10g", lineterminator="\n")
-    _plot_metric(
-        summary, "last_relative_goal_quality_mean",
-        "last_relative_goal_quality_ci95_low", "last_relative_goal_quality_ci95_high",
-        "Relative goal quality (0–1)", "Q1 — Last observed relative goal quality",
-        output.parent / "q1_relative_goal_quality.png",
-    )
-    _plot_metric(
-        summary, "relative_goal_q_mean", "relative_goal_q_ci95_low",
-        "relative_goal_q_ci95_high", "Recalculated relative-goal Q proxy",
-        "Q1 — Recalculated Q from relative goal quality",
-        output.parent / "q1_recalculated_q.png",
-    )
+    if not args.no_plots:
+        _plot_metric(
+            summary, "last_relative_goal_quality_mean",
+            "last_relative_goal_quality_ci95_low", "last_relative_goal_quality_ci95_high",
+            "Relative goal quality (0–1)", "Q1 — Last observed relative goal quality",
+            output.parent / "q1_relative_goal_quality.png",
+        )
+        _plot_metric(
+            summary, "relative_goal_q_mean", "relative_goal_q_ci95_low",
+            "relative_goal_q_ci95_high", "Recalculated relative-goal Q proxy",
+            "Q1 — Recalculated Q from relative goal quality",
+            output.parent / "q1_recalculated_q.png",
+        )
     print(f"Summary saved: {output}", flush=True)
     print("All observed transitions included regardless of achievement/completion.", flush=True)
     print("fixed_2 and q1_compare are not loaded.", flush=True)
