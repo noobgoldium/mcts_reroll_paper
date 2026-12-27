@@ -405,13 +405,17 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             observed_part = all_group[switch_values == matched]
             if observed_part.empty:
                 continue
-            part = observed_part.loc[observed_part["trajectory_complete"]].copy()
-            incomplete_count = int(len(observed_part) - len(part))
-            underexplored_stop_count = int(observed_part["underexplored_stop"].sum())
+            # Include every observed switch trajectory, even when the trajectory
+            # ended before a valid terminal state. Completion is reported as a
+            # separate diagnostic; it must not decide sample inclusion.
+            part = observed_part.copy()
+            incomplete_count = int((~part["trajectory_complete"].astype(bool)).sum())
+            completed_count = int(len(part) - incomplete_count)
+            underexplored_stop_count = int(part["underexplored_stop"].sum())
             print(
-                f"  Q1 completion source={source} tier={tier} goal={goal} "
-                f"switch={matched}: completed={len(part):,}/observed={len(observed_part):,}, "
-                f"censored={incomplete_count:,}, "
+                f"  Q1 observed switch source={source} tier={tier} goal={goal} "
+                f"switch={matched}: included={len(part):,}, "
+                f"completed={completed_count:,}, censored={incomplete_count:,}, "
                 f"underexplored_STOP={underexplored_stop_count:,}",
                 flush=True,
             )
@@ -498,7 +502,7 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "observed_biscuit_count": len(observed_part),
                 "incomplete_count": incomplete_count,
                 "underexplored_stop_count": underexplored_stop_count,
-                "completion_rate": len(part) / len(observed_part),
+                "completion_rate": completed_count / len(observed_part),
                 "biscuit_pct": round(len(part) / len(all_group) * 100, 1),
                 "success_count": int(np.sum(achieved)),
                 "partial_progress_count": int(np.count_nonzero(
