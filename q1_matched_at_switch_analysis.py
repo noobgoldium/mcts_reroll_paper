@@ -30,6 +30,9 @@ from analysis_io import write_analysis_csv
 REQUIRED = [
     "biscuit_id", "resource_tier", "goal_id", "decision_step",
     "matched_at_switch", "goal_achieved", "terminal_reason",
+    "best_action", "legal_mask",
+    "visits_general", "visits_light_0", "visits_light_1",
+    "visits_light_2", "visits_light_3", "visits_stop",
     "bg_spent", "bl_spent", "biscuit_score", "progress",
 ]
 
@@ -69,16 +72,58 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
         )
 
     key = ["resource_tier", "goal_id", "biscuit_id"]
-    # 동일 키가 여러 청크에서 반복되어도 (같은 biscuit 경로) 마지막 단계 행을 선택한다.
-    last = df.sort_values("decision_step", kind="stable").groupby(key, sort=False).tail(1)
+    # Preserve the immediately preceding policy decision so old CSVs can be
+    # audited for a STOP chosen while a legal continuation remained unvisited.
+    df = df.sort_values(key + ["decision_step"], kind="stable").copy()
+    previous_columns = [
+        "best_action", "legal_mask", "visits_general",
+        "visits_light_0", "visits_light_1", "visits_light_2",
+        "visits_light_3", "visits_stop",
+    ]
+    grouped = df.groupby(key, sort=False)
+    for column in previous_columns:
+        df[f"previous_{column}"] = grouped[column].shift(1)
+
+    last = df.groupby(key, sort=False).tail(1)
     best_progress = df.groupby(key, sort=False)["progress"].max().rename("best_goal_progress_any")
     out = (
         last.set_index(key)
         .join(best_progress)
         .reset_index()
     )
-    # Only terminal_reason 1/2 represent an actual completed biscuit.
-    out["trajectory_complete"] = out["terminal_reason"].isin([1, 2])
+
+    # A STOP terminal is valid only when the preceding decision selected STOP,
+    # visited STOP itself, and visited every legal continuation at least once.
+    stopped = out["terminal_reason"].eq(1)
+    previous_action = pd.to_numeric(out["previous_best_action"], errors="coerce")
+    previous_mask = pd.to_numeric(out["previous_legal_mask"], errors="coerce")
+    previous_stop_visits = pd.to_numeric(out["previous_visits_stop"], errors="coerce")
+    underexplored_stop = stopped & ~(
+        previous_action.eq(5) & previous_mask.notna() &
+        previous_stop_visits.fillna(0).gt(0)
+    )
+    visit_columns = (
+        (0, "previous_visits_general"),
+        (1, "previous_visits_light_0"),
+        (2, "previous_visits_light_1"),
+        (3, "previous_visits_light_2"),
+        (4, "previous_visits_light_3"),
+    )
+    for action, visits_column in visit_columns:
+        legal = (
+            previous_mask.fillna(0).astype("int64") & (1 << action)
+        ).ne(0)
+        unvisited = pd.to_numeric(
+            out[visits_column], errors="coerce"
+        ).fillna(0).le(0)
+        underexplored_stop |= stopped & legal & unvisited
+
+    out["underexplored_stop"] = underexplored_stop
+    # Reasons 1/2 are terminal by mechanics, but an unvisited alternative means
+    # the policy's voluntary STOP is not a trustworthy search conclusion.
+    out["trajectory_complete"] = (
+        out["terminal_reason"].isin([1, 2]) & ~out["underexplored_stop"]
+    )
     # The raw MCTS CSV already stores terminal progress at every decision state.
     # Reconstruct the exact reward formula used by compute_reward() without rerunning MCTS.
     out["goal_progress"] = out["progress"].clip(0.0, 1.0)
@@ -89,7 +134,7 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     )
     out = out[key + [
         "matched_at_switch", "goal_achieved", "terminal_reason",
-        "trajectory_complete", "decision_step", "goal_progress",
+        "trajectory_complete", "underexplored_stop", "decision_step", "goal_progress",
         "best_goal_progress", "mcts_reward",
         "bg_spent", "bl_spent", "biscuit_score",
     ]]
@@ -255,10 +300,12 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 continue
             part = observed_part.loc[observed_part["trajectory_complete"]].copy()
             incomplete_count = int(len(observed_part) - len(part))
+            underexplored_stop_count = int(observed_part["underexplored_stop"].sum())
             print(
                 f"  Q1 completion source={source} tier={tier} goal={goal} "
                 f"switch={matched}: completed={len(part):,}/observed={len(observed_part):,}, "
-                f"censored={incomplete_count:,}",
+                f"censored={incomplete_count:,}, "
+                f"underexplored_STOP={underexplored_stop_count:,}",
                 flush=True,
             )
             if part.empty:
@@ -293,6 +340,7 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "biscuit_count": len(part),
                 "observed_biscuit_count": len(observed_part),
                 "incomplete_count": incomplete_count,
+                "underexplored_stop_count": underexplored_stop_count,
                 "completion_rate": len(part) / len(observed_part),
                 "biscuit_pct": round(len(part) / len(all_group) * 100, 1),
                 "success_count": int(np.sum(achieved)),
