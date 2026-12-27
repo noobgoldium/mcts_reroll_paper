@@ -22,6 +22,9 @@ def _q1_rows():
             "resource_tier": 0,
             "comparison_group": group,
             "biscuit_count": 100,
+            "observed_biscuit_count": 110,
+            "incomplete_count": 10,
+            "completion_rate": 100 / 110,
             "success_rate": rate,
             "success_ci95_low": rate - 0.05,
             "success_ci95_high": rate + 0.05,
@@ -53,6 +56,7 @@ def test_q1_v2_roundtrip_and_plot(tmp_path):
     loaded = read_q1_summary(path)
     assert set(loaded["comparison_group"]) == {"switch_1", "switch_2"}
     assert loaded["goal_progress_mean"].tolist() == [0.60, 0.75]
+    assert loaded["completion_rate"].tolist() == pytest.approx([100 / 110, 100 / 110])
     out = tmp_path / "q1.png"
     plot_q1(loaded, str(out))
     assert out.exists() and out.stat().st_size > 0

@@ -105,8 +105,23 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
                 or (values < 0).any()
             ):
                 raise ValueError(f"{path}: {count_column} must contain non-negative integers")
-            if (df[count_column].dropna() > df.loc[df[count_column].notna(), "biscuit_count"]).any():
-                raise ValueError(f"{path}: {count_column} cannot exceed biscuit_count")
+            if count_column in ("success_count", "partial_progress_count"):
+                if (df[count_column].dropna() > df.loc[df[count_column].notna(), "biscuit_count"]).any():
+                    raise ValueError(f"{path}: {count_column} cannot exceed biscuit_count")
+    if "observed_biscuit_count" in df.columns:
+        observed = df["observed_biscuit_count"]
+        if (observed.dropna() < df.loc[observed.notna(), "biscuit_count"]).any():
+            raise ValueError(f"{path}: observed_biscuit_count cannot be smaller than completed biscuit_count")
+    if {"observed_biscuit_count", "incomplete_count"}.issubset(df.columns):
+        expected_incomplete = (
+            df["observed_biscuit_count"] - df["biscuit_count"]
+        )
+        valid_counts = expected_incomplete.notna() & df["incomplete_count"].notna()
+        if not np.array_equal(
+            expected_incomplete.loc[valid_counts].to_numpy(dtype=float),
+            df.loc[valid_counts, "incomplete_count"].to_numpy(dtype=float),
+        ):
+            raise ValueError(f"{path}: incomplete_count must equal observed_biscuit_count - biscuit_count")
     if "completion_rate" in df.columns:
         values = df["completion_rate"].dropna()
         if ((values < -1e-9) | (values > 1.0 + 1e-9)).any():
