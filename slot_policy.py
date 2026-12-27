@@ -35,7 +35,7 @@ from q1_classifier import (
 )
 
 ARCH = "slot"
-PARQUET_SCHEMA_VERSION = b"3"
+PARQUET_SCHEMA_VERSION = b"4"
 N_ACT = len(ACTIONS)                       # 0=일반, 1..4=빛도우 슬롯0..3, 5=STOP
 CONT_COLS = [
     "state_progress_mean", "state_matched_mean", "state_bg_mean",
