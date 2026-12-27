@@ -151,5 +151,6 @@ jobs:
             out/q1_paired_summary.csv
             out/q1_paired_difference.csv
             out/q1_plot_paired.png
+            out/q1_paired/q1_progress_plot.png
           retention-days: 90
           if-no-files-found: warn

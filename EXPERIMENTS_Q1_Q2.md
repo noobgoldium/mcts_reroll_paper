@@ -25,7 +25,9 @@ mcts_reward     = progress_weight + (biscuit_score / 200) * 0.1
 
 원시 MCTS CSV는 각 결정 상태의 `progress`와 `biscuit_score`를 이미 저장한다. 따라서 기존 merged_v3 데이터도 다시 시뮬레이션하지 않고 비스킷의 마지막 상태를 기준으로 `goal_progress_mean`과 재구성한 `mcts_reward_mean`을 계산할 수 있다. `best_goal_progress_mean`은 경로 중 한 번이라도 도달한 최고 진행도다. 성공률(`goal_achieved`, 0/1)은 경로의 어느 결정 상태에서든 목표를 달성했는지 집계한 비율로 별도 유지하며, 분석 그래프는 성공률과 목표 진행도를 별도 파일로 제공한다.
 
-즉, 이 변경은 MCTS 탐색 목적함수를 바꾸지 않는다. 과거 원시 CSV에 이미 저장되어 있던 연속형 정보를 Q1 분석에서 버리던 문제를 복구한다. 기존 데이터는 재생성하지 않아도 된다.
+paired `q1_compare` CSV에는 결정 상태별 `progress`는 없지만 최종 슬롯의 `final_optN/final_valN`이 보존되어 있다. 분석기는 C++의 목표 정의와 옵션 티어 구간을 그대로 적용해 최종 진행도를 다시 계산한다. 따라서 관측 경로 분석과 Q1-A/B paired 분석 모두 기존 파일만으로 부분 점수를 복구할 수 있다.
+
+즉, 이 변경은 MCTS 탐색 목적함수를 바꾸지 않는다. 과거 CSV에 이미 저장되어 있던 연속형 정보를 Q1 분석에서 버리거나 사용하지 않던 문제를 복구한다. 기존 데이터는 재생성하지 않아도 된다.
 
 ### 직접 실행
 
@@ -133,7 +135,7 @@ CI에서는 Q1의 paired output과 재실행 결정론성, Q1 통계 분석, Q2 
 - `matched_at_switch=1` 또는 `2`인 실제 전환 표본만 Q1-A/Q1-B 관측 그룹에 반영한다. `-1`은 무전환으로 제외하며, 3개 이상에서 시작한 표본도 1매칭 대 2매칭 비교 범위 밖이므로 제외 건수만 기록한다.
 - `comparison_group`은 `general_switch_1`, `general_switch_2`, `fixed_1_switch_1`, `fixed_1_switch_2`로 구분한다. 두 출처를 무작정 합산하지 않고 출처별로 비교한다.
 - `success_rate`는 경로 중 한 번이라도 목표를 달성한 비스킷의 비율이고, `goal_progress_mean`은 마지막 상태의 목표 슬롯 매칭 비율 평균(0~1)이다. `best_goal_progress_mean`은 비스킷 경로에서 관측된 최고 진행도 평균이다. `mcts_reward_mean`은 엔진의 `compute_reward()` 식을 기존 CSV의 `progress`와 `biscuit_score`로 재구성한 값이다.
-- Q1 성공률 그래프와 별도로 `q1_progress_plot.png`를 생성해 부분 목표 달성도를 표시한다.
+- Q1 성공률 그래프와 별도로 `q1_progress_plot.png`를 생성해 부분 목표 달성도를 표시한다. paired Q1 차이 CSV에도 목표 진행도와 재구성 보상 차이의 paired bootstrap CI를 기록한다.
 - 별도 paired `q1_compare` 분석은 동일 초기 비스킷 쌍 중 Q1-A와 Q1-B 양쪽 모두 실제 빛도우 전환이 발생한 쌍만 분석한다. 한쪽이라도 전환하지 않은 쌍은 제외 건수로 보고한다.
 - 그래프의 집계 키는 `goal_id × resource_tier × comparison_group`이다. 같은 키가 두 번 나오면 그래프를 그리지 않고 오류를 낸다.
 

@@ -50,6 +50,66 @@ def _exact_mcnemar_p(a_only: int, b_only: int) -> float:
     return min(1.0, math.exp(math.log(2.0) + log_tail))
 
 
+# Keep these definitions synchronized with OPT_LO / OPT_HI and GOALS in mcts_engine.cpp.
+OPT_LO = (3.0, 5.0, 3.0, 3.0, 3.0, 2.0, 5.0, 4.0, 2.0, 2.0, 5.0, 8.0)
+OPT_HI = (7.5, 7.5, 15.0, 10.0, 7.0, 6.0, 10.0, 10.0, 5.0, 5.0, 15.0, 15.0)
+GOAL_SPECS = (
+    ((5, 4, 5),),
+    ((5, 4, 4),),
+    ((10, 4, 5),),
+    ((10, 4, 4),),
+    ((3, 4, 5),),
+    ((3, 4, 4),),
+    ((11, 4, 5),),
+    ((11, 4, 4),),
+    ((4, 2, 5), (3, 2, 5)),
+    ((4, 2, 4), (3, 2, 4)),
+)
+
+
+def _get_tier(opt_idx: int, value: float) -> int:
+    lo, hi = OPT_LO[opt_idx], OPT_HI[opt_idx]
+    if hi <= lo or value >= hi - 1e-5:
+        return 5
+    ratio = (value - lo) / (hi - lo)
+    if ratio >= 0.99:
+        return 5
+    if ratio >= 0.90:
+        return 4
+    if ratio >= 0.75:
+        return 3
+    if ratio >= 0.50:
+        return 2
+    return 1
+
+
+def _goal_progress_from_final_row(row: dict[str, str], goal_id: int) -> float:
+    """Reconstruct terminal goal progress from q1_compare final slot fields."""
+    if goal_id not in range(len(GOAL_SPECS)):
+        raise ValueError(f"unsupported goal_id={goal_id}")
+    slots = []
+    for slot in range(4):
+        opt_idx = int(row[f"final_opt{slot}"])
+        value = float(row[f"final_val{slot}"])
+        if opt_idx not in range(len(OPT_LO)):
+            raise ValueError(f"invalid final_opt{slot}={opt_idx}")
+        slots.append((opt_idx, value))
+
+    matched = [False] * 4
+    total_required = sum(required for _, required, _ in GOAL_SPECS[goal_id])
+    for opt_idx, required, min_tier in GOAL_SPECS[goal_id]:
+        remaining = required
+        for position, (actual_opt, value) in enumerate(slots):
+            if matched[position]:
+                continue
+            if actual_opt == opt_idx and _get_tier(actual_opt, value) >= min_tier:
+                matched[position] = True
+                remaining -= 1
+                if remaining == 0:
+                    break
+    return sum(matched) / total_required if total_required else 1.0
+
+
 def _read_pairs(paths: list[str]) -> pd.DataFrame:
     """Stream each merged goal file and retain only compact paired outcomes."""
     if not paths:
@@ -63,9 +123,15 @@ def _read_pairs(paths: list[str]) -> pd.DataFrame:
             for name in (f"initial_opt{slot}", f"initial_val{slot}")
         ],
     ]
+    final_fields = [
+        name
+        for slot in range(4)
+        for name in (f"final_opt{slot}", f"final_val{slot}")
+    ]
     keep_fields = [
         "goal_achieved", "bg_spent", "bl_spent", "final_score",
-        "switch_matched", "switch_reason", "terminal_reason", *initial_fields,
+        "switch_matched", "switch_reason", "terminal_reason",
+        *initial_fields, *final_fields,
     ]
     records = []
 
@@ -106,12 +172,20 @@ def _read_pairs(paths: list[str]) -> pd.DataFrame:
                         f"paired initial state mismatch tier={file_tier}, goal={file_goal}, "
                         f"biscuit_id={biscuit_id}, field={field}"
                     )
+            progress_a = _goal_progress_from_final_row(a, file_goal)
+            progress_b = _goal_progress_from_final_row(b, file_goal)
+            final_score_a = float(a["final_score"])
+            final_score_b = float(b["final_score"])
             records.append({
                 "resource_tier": int(file_tier),
                 "goal_id": int(file_goal),
                 "biscuit_id": biscuit_id,
                 "success_a": float(a["goal_achieved"]),
                 "success_b": float(b["goal_achieved"]),
+                "goal_progress_a": progress_a,
+                "goal_progress_b": progress_b,
+                "mcts_reward_a": (progress_a * 2.0) ** 3 + (final_score_a / 200.0) * 0.1,
+                "mcts_reward_b": (progress_b * 2.0) ** 3 + (final_score_b / 200.0) * 0.1,
                 "bg_spent_a": float(a["bg_spent"]),
                 "bg_spent_b": float(b["bg_spent"]),
                 "bl_spent_a": float(a["bl_spent"]),
@@ -163,7 +237,11 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
             bg = group[f"bg_spent_{suffix}"].to_numpy(dtype=float)
             bl = group[f"bl_spent_{suffix}"].to_numpy(dtype=float)
             score = group[f"final_score_{suffix}"].to_numpy(dtype=float)
+            goal_progress = group[f"goal_progress_{suffix}"].to_numpy(dtype=float)
+            mcts_reward = group[f"mcts_reward_{suffix}"].to_numpy(dtype=float)
             sr_lo, sr_hi = _bootstrap_ci(success, n_boot, rng)
+            progress_lo, progress_hi = _bootstrap_ci(goal_progress, n_boot, rng)
+            reward_lo, reward_hi = _bootstrap_ci(mcts_reward, n_boot, rng)
             bg_lo, bg_hi = _bootstrap_ci(bg, n_boot, rng)
             bl_lo, bl_hi = _bootstrap_ci(bl, n_boot, rng)
             summary_rows.append({
@@ -176,9 +254,19 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
                 "biscuit_pct": 100.0,
                 "pairs_before_switch_filter": int(len(all_group)),
                 "excluded_no_switch_pairs": excluded_no_switch,
+                "success_count": int(np.count_nonzero(success == 1)),
+                "partial_progress_count": int(np.count_nonzero(
+                    (goal_progress > 0.0) & (goal_progress < 1.0)
+                )),
                 "success_rate": float(success.mean()),
                 "success_ci95_low": sr_lo,
                 "success_ci95_high": sr_hi,
+                "goal_progress_mean": float(goal_progress.mean()),
+                "goal_progress_ci95_low": max(0.0, progress_lo) if np.isfinite(progress_lo) else np.nan,
+                "goal_progress_ci95_high": min(1.0, progress_hi) if np.isfinite(progress_hi) else np.nan,
+                "mcts_reward_mean": float(mcts_reward.mean()),
+                "mcts_reward_ci95_low": reward_lo,
+                "mcts_reward_ci95_high": reward_hi,
                 "bg_spent_mean": float(bg.mean()),
                 "bg_spent_ci95_low": bg_lo,
                 "bg_spent_ci95_high": bg_hi,
@@ -190,6 +278,16 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
 
         diff = group["success_b"].to_numpy(dtype=float) - group["success_a"].to_numpy(dtype=float)
         diff_lo, diff_hi = _bootstrap_ci(diff, n_boot, rng)
+        progress_diff = (
+            group["goal_progress_b"].to_numpy(dtype=float)
+            - group["goal_progress_a"].to_numpy(dtype=float)
+        )
+        progress_diff_lo, progress_diff_hi = _bootstrap_ci(progress_diff, n_boot, rng)
+        reward_diff = (
+            group["mcts_reward_b"].to_numpy(dtype=float)
+            - group["mcts_reward_a"].to_numpy(dtype=float)
+        )
+        reward_diff_lo, reward_diff_hi = _bootstrap_ci(reward_diff, n_boot, rng)
         a_only = int(((group["success_a"] == 1) & (group["success_b"] == 0)).sum())
         b_only = int(((group["success_a"] == 0) & (group["success_b"] == 1)).sum())
         paired_rows.append({
@@ -204,6 +302,16 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
             "paired_success_difference_b_minus_a": float(diff.mean()),
             "difference_ci95_low": diff_lo,
             "difference_ci95_high": diff_hi,
+            "mean_goal_progress_a": float(group["goal_progress_a"].mean()),
+            "mean_goal_progress_b": float(group["goal_progress_b"].mean()),
+            "paired_goal_progress_difference_b_minus_a": float(progress_diff.mean()),
+            "goal_progress_difference_ci95_low": progress_diff_lo,
+            "goal_progress_difference_ci95_high": progress_diff_hi,
+            "mean_mcts_reward_a": float(group["mcts_reward_a"].mean()),
+            "mean_mcts_reward_b": float(group["mcts_reward_b"].mean()),
+            "mean_mcts_reward_difference_b_minus_a": float(reward_diff.mean()),
+            "mcts_reward_difference_ci95_low": reward_diff_lo,
+            "mcts_reward_difference_ci95_high": reward_diff_hi,
             "a_only_successes": a_only,
             "b_only_successes": b_only,
             "mcnemar_exact_p": _exact_mcnemar_p(a_only, b_only),

@@ -41,11 +41,12 @@ def _row(biscuit_id, policy, success):
         "initial_score": "3.0",
         "final_score": "4.0" if success else "3.2",
     })
+    matched_count = 4 if success else 2
     for slot in range(4):
         row[f"initial_opt{slot}"] = str(slot)
         row[f"initial_val{slot}"] = f"{3.0 + slot:.1f}"
-        row[f"final_opt{slot}"] = str(slot)
-        row[f"final_val{slot}"] = f"{3.1 + slot:.1f}"
+        row[f"final_opt{slot}"] = "5" if slot < matched_count else "0"
+        row[f"final_val{slot}"] = "6.0" if slot < matched_count else "3.1"
     return row
 
 
@@ -70,8 +71,12 @@ def test_paired_q1_summary_and_plot(tmp_path):
     assert set(summary["comparison_group"]) == {"q1_a", "q1_b"}
     assert summary.set_index("comparison_group").loc["q1_a", "success_rate"] == pytest.approx(1 / 3)
     assert summary.set_index("comparison_group").loc["q1_b", "success_rate"] == pytest.approx(2 / 3)
+    indexed = summary.set_index("comparison_group")
+    assert indexed.loc["q1_a", "goal_progress_mean"] == pytest.approx(2 / 3)
+    assert indexed.loc["q1_b", "goal_progress_mean"] == pytest.approx(5 / 6)
     assert paired.iloc[0]["n_pairs"] == 3
     assert paired.iloc[0]["paired_success_difference_b_minus_a"] == pytest.approx(1 / 3)
+    assert paired.iloc[0]["paired_goal_progress_difference_b_minus_a"] == pytest.approx(1 / 6)
 
     summary_path = tmp_path / "summary.csv"
     paired_path = tmp_path / "paired.csv"
@@ -89,6 +94,10 @@ def test_paired_q1_summary_and_plot(tmp_path):
     figure = tmp_path / "q1.png"
     plot_q1(loaded, str(figure))
     assert figure.exists() and figure.stat().st_size > 0
+    progress_figure = tmp_path / "q1_progress.png"
+    from plot_results import plot_q1_progress
+    plot_q1_progress(loaded, str(progress_figure))
+    assert progress_figure.exists() and progress_figure.stat().st_size > 0
 
 
 def test_paired_q1_rejects_missing_policy_row(tmp_path):
@@ -143,6 +152,10 @@ def test_paired_q1_excludes_pair_when_either_policy_did_not_switch():
             "bl_spent_b": float(b["bl_spent"]),
             "final_score_a": float(a["final_score"]),
             "final_score_b": float(b["final_score"]),
+            "goal_progress_a": 1.0 if a["goal_achieved"] == "1" else 0.5,
+            "goal_progress_b": 1.0 if b["goal_achieved"] == "1" else 0.5,
+            "mcts_reward_a": 8.0 if a["goal_achieved"] == "1" else 1.0,
+            "mcts_reward_b": 8.0 if b["goal_achieved"] == "1" else 1.0,
             "switch_matched_a": int(a["switch_matched"]),
             "switch_matched_b": int(b["switch_matched"]),
         })
