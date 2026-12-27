@@ -2,7 +2,7 @@
 
 ## 분석 데이터
 
-이 분석은 general과 fixed_1 trajectory CSV를 모두 사용해 하나의 표본 집단으로 통합한다. source는 통계 그룹 키에서 제외하며 결과 source 값은 combined다. fixed_2와 paired 정책 비교용 q1_compare는 입력하지 않는다. 원본 C++ 및 데이터 파일은 수정하지 않는다.
+이 분석은 general, fixed_1, fixed_2 trajectory CSV를 모두 사용해 하나의 표본 집단으로 통합한다. source는 통계 그룹 키에서 제외하며 결과 source 값은 combined다. paired 정책 비교용 q1_compare는 입력하지 않는다. 원본 C++ 및 데이터 파일은 수정하지 않는다.
 
 ## 표본 포함 규칙
 
@@ -10,7 +10,7 @@
 - matched_at_switch = 0..4: 세션 전환이 기록된 표본이므로 모두 포함한다. 일반도우 고갈에 의한 강제 전환이나 초기 상태부터 빛도우 세션인 표본도 전환 필드가 기록되어 있으면 보존한다.
 - 목표 달성 여부(goal_achieved)와 경로 완료 여부(terminal_reason)는 표본 포함 조건이 아니다.
 - 목표 달성 수, 완료 경로 수, fixed_1 고정 슬롯 무결성 위반 수는 결과 CSV에 진단값으로 별도 기록한다. fixed_1의 무결성 위반 표본도 전환이 확인되면 표본 집계에서는 제외하지 않는다.
-- general과 fixed_1 표본은 출처 구분 없이 통합하며, 모든 통계는 자원 티어, 목표, 전환 시 매칭 슬롯 수별로 계산한다. 무작위 배정 인과 효과가 아니라 관측 경로의 조건부 비교다.
+- general, fixed_1, fixed_2 표본은 출처 구분 없이 통합하며, 모든 통계는 자원 티어, 목표, 전환 시 매칭 슬롯 수별로 계산한다. 무작위 배정 인과 효과가 아니라 관측 경로의 조건부 비교다.
 
 ## 상대 목표 품질 및 Q 재계산
 
@@ -32,7 +32,7 @@ GitHub Actions는 다음 순서로 처리한다.
 2. 원본 한 개를 처리할 만큼의 여유 공간이 있을 때만 다운로드한다. 필요 여유 공간은 원격 파일 크기 × 1.20 + 디스크 reserve이며, 기본 reserve는 2 GiB다.
 3. 로컬 다운로드는 Hugging Face local_dir를 사용해 전역 blob cache에 다운로드한 뒤 작업 폴더로 복사하는 중복 저장을 피한다.
 4. CSV는 50,000행 단위로 읽고, 파일 하나의 비스킷별 마지막/최고 품질 상태만 임시 메모리에 유지한다.
-5. 파일 하나가 끝나면 비스킷별 결과를 source × tier × goal × matched_at_switch 그룹의 누적 집계기에 즉시 반영한다. 누적기는 표본 수, Welford 평균·분산, 목표 달성/완료 진단 수, 자원 소비 합계를 병합 가능한 형태로 유지한다. 파일별 평균을 단순 평균하지 않고 전체 표본 수로 가중된 평균을 계산한다.
+5. 파일 하나가 끝나면 비스킷별 결과를 tier × goal × matched_at_switch 그룹의 누적 집계기에 즉시 반영한다. 누적기는 표본 수, Welford 평균·분산, 목표 달성/완료 진단 수, 자원 소비 합계를 병합 가능한 형태로 유지한다. 파일별 평균을 단순 평균하지 않고 전체 표본 수로 가중된 평균을 계산한다.
 6. 누적 반영이 끝나면 해당 파일의 비스킷별 임시 결과와 다운로드 디렉터리를 삭제한다. 모든 원본 episode를 동시에 메모리에 쌓지 않는다.
 7. 단일 파일조차 여유 공간 기준을 넘으면 전체 파일을 디스크에 저장하지 않고 Hugging Face fsspec 파일시스템에서 chunk 단위로 직접 읽는다.
 8. 각 파일 처리 뒤 남은 디스크 공간을 로그로 출력하고, 워크플로 종료 시 임시 다운로드 디렉터리를 정리한다.
@@ -42,13 +42,13 @@ GitHub Actions는 다음 순서로 처리한다.
 
 ## 실행
 
-GitHub Actions의 Q1 Transition Analysis (general + fixed_1)를 실행한다. bootstrap 기본값은 5,000이며, disk_reserve_gb 기본값은 2다.
+GitHub Actions의 Q1 Transition Analysis (general + fixed_1 + fixed_2)를 실행한다. bootstrap 기본값은 5,000이며, disk_reserve_gb 기본값은 2다.
 
 결과:
-- out/q1_transition_quality.csv: 출처·tier·goal·switch count 별 통계
+- out/q1_transition_quality.csv: 통합 표본의 tier·goal·switch count 별 통계
 - out/q1_relative_goal_quality.png: 마지막 관측 상태의 상대 목표 품질(그룹 막대그래프)
 - out/q1_recalculated_q.png: 마지막 관측 상태의 재계산 상대 Q proxy(그룹 막대그래프)
 
-두 그래프 모두 목표별 패널에서 전환 시 매칭 슬롯 수를 x축으로 두고, 동일한 tier·goal·전환 슬롯 수에 속한 general과 fixed_1의 모든 표본을 먼저 통합한 뒤 티어별 막대 하나로 표시한다. 출처별 막대나 범례는 두지 않는다.
+두 그래프 모두 목표별 패널에서 전환 시 매칭 슬롯 수를 x축으로 두고, 동일한 tier·goal·전환 슬롯 수에 속한 general, fixed_1, fixed_2의 모든 표본을 먼저 통합한 뒤 티어별 막대 하나로 표시한다. 출처별 막대나 범례는 두지 않는다.
 
 원본 MCTS CSV, C++ 엔진, Parquet 파일은 이 분석에서 수정하지 않는다.
