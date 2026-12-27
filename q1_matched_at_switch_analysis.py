@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-Q1 관측 분석: matched_at_switch 기준으로 전환 시점별 효율 비교.
+Q1 관측 분석: general/fixed_1 데이터에서 실제 빛도우 전환이 일어난 비스킷만 비교.
 
-기존 merged CSV의 MCTS 경로 관측값에서:
-- matched_at_switch == 1: 슬롯 1개 완성 후 빛도우 전환 (Q1-A 해당)
-- matched_at_switch == 2: 슬롯 2개 완성 후 빛도우 전환 (Q1-B 해당)
-- matched_at_switch >= 3: 3개 이상 완성 후 전환
-- matched_at_switch == -1: 빛도우 미사용 종료
+분석 규칙:
+- 입력 출처는 general과 fixed_1만 허용한다. fixed_2는 Q1에서 제외한다.
+- matched_at_switch == 1과 == 2만 Q1 비교군으로 사용한다.
+- matched_at_switch == -1(무전환), 3 이상(1/2 매칭 전환 비교 범위 밖)은 제외하고 건수를 출력한다.
+- source × matched_at_switch로 분리해 general과 fixed_1을 서로 섞어 집계하지 않는다.
+- 성공률 CI는 Wilson score interval을 사용해 항상 [0, 1] 범위를 보장한다.
 
-biscuit_id 단위로 중복 제거 후 집계.
 주의: 인과 실험이 아니라 MCTS 관측 경로의 비교임.
 
 Usage:
-  python q1_matched_at_switch_analysis.py --csv-dir merged --output q1_switch_summary.csv
+  python q1_matched_at_switch_analysis.py --csv-dir merged --fixed1-dir fixed_1 --output q1_switch_summary.csv
 """
 import argparse
 import glob
@@ -63,21 +63,61 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     return out.dropna(subset=["goal_achieved"])
 
 
-def load_biscuit_records(csv_dir: str) -> pd.DataFrame:
-    files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*_goal_*_merged.csv")))
+def _load_source_records(
+    csv_dir: str,
+    pattern: str,
+    schema_kind: str,
+    source: str,
+) -> list[pd.DataFrame]:
+    files = sorted(glob.glob(os.path.join(csv_dir, pattern)))
     if not files:
-        raise FileNotFoundError(f"CSV 없음: {csv_dir}/biscuit_tier_*_goal_*_merged.csv")
+        print(f"  {source}: 파일 없음 ({csv_dir}/{pattern})", flush=True)
+        return []
 
-    # 파일 단위로 biscuit 축약 후 합쳐 메모리를 제한한다 (전체 행 concat 금지).
     frames = []
     for i, path in enumerate(files, 1):
-        frames.append(aggregate_file(path))
-        print(f"  [{i}/{len(files)}] {os.path.basename(path)}: biscuit {len(frames[-1]):,}", flush=True)
+        frame = aggregate_file(path, schema_kind=schema_kind)
+        frame["source"] = source
+        frames.append(frame)
+        print(
+            f"  [{source} {i}/{len(files)}] {os.path.basename(path)}: "
+            f"biscuit {len(frame):,}",
+            flush=True,
+        )
+    return frames
+
+
+def load_biscuit_records(
+    csv_dir: str,
+    fixed1_dir: str | None = None,
+) -> pd.DataFrame:
+    """Load only general and fixed_1 cohorts; fixed_2 is never searched."""
+    frames = _load_source_records(
+        csv_dir, "biscuit_tier_*_goal_*_merged.csv", "general", "general"
+    )
+    if fixed1_dir:
+        frames.extend(_load_source_records(
+            fixed1_dir, "fixed_1_tier_*_goal_*.csv", "fixed", "fixed_1"
+        ))
+
+    if not frames:
+        raise FileNotFoundError(
+            "Q1 입력 CSV 없음: general 또는 fixed_1 merged_v3 파일을 확인하세요."
+        )
 
     biscuits = pd.concat(frames, ignore_index=True)
-    print(f"CSV {len(files)}개 로드: 고유 biscuit 수 {len(biscuits):,}", flush=True)
-    return biscuits
+    key = ["source", "resource_tier", "goal_id", "biscuit_id"]
+    duplicated = biscuits.duplicated(key, keep=False)
+    if duplicated.any():
+        sample = biscuits.loc[duplicated, key].head(5).to_dict("records")
+        raise ValueError(f"중복 biscuit identity 발견: {sample}")
 
+    print(
+        f"Q1 입력: general/fixed_1만 사용, biscuit {len(biscuits):,}건 "
+        f"(fixed_2 미로드)",
+        flush=True,
+    )
+    return biscuits
 
 BOOT_MAX_N = 20_000   # 이보다 크면 CLT(정규근사) 95% CI 사용 (표본 수가 커서 부트스트랩과 동등)
 BOOT_BATCH = 200      # 한 번에 만드는 재표본 수 (메모리 제한)
@@ -102,6 +142,26 @@ def bootstrap_ci(values: np.ndarray, n_boot: int, rng: np.random.Generator):
     return float(lo), float(hi)
 
 
+def proportion_ci(values: np.ndarray, confidence_z: float = 1.959963984540054):
+    """Wilson score interval for a binary proportion; always remains in [0, 1]."""
+    values = np.asarray(values, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return np.nan, np.nan
+    if not np.isin(values, (0.0, 1.0)).all():
+        raise ValueError("proportion_ci expects only binary 0/1 observations")
+
+    n = float(values.size)
+    p = float(values.mean())
+    z2 = confidence_z * confidence_z
+    denominator = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denominator
+    half = confidence_z * np.sqrt(
+        p * (1.0 - p) / n + z2 / (4.0 * n * n)
+    ) / denominator
+    return max(0.0, center - half), min(1.0, center + half)
+
+
 def label(mas: int) -> str:
     if mas == -1:
         return "no_switch"
@@ -116,30 +176,62 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     rows = []
 
-    for (tier, goal), group in biscuits.groupby(["resource_tier", "goal_id"]):
-        counts = group["matched_at_switch"].value_counts().to_dict()
-        total = len(group)
+    if "source" not in biscuits.columns:
+        biscuits = biscuits.copy()
+        biscuits["source"] = "general"
 
-        for mas in sorted(group["matched_at_switch"].unique()):
-            part = group[group["matched_at_switch"] == mas]
+    allowed_sources = {"general", "fixed_1"}
+    unsupported = ~biscuits["source"].astype(str).isin(allowed_sources)
+    if unsupported.any():
+        excluded = biscuits.loc[unsupported, "source"].value_counts().to_dict()
+        print(f"  Q1 제외 출처(허용: general/fixed_1): {excluded}", flush=True)
+    eligible_sources = biscuits.loc[~unsupported].copy()
+
+    for (source, tier, goal), all_group in eligible_sources.groupby(
+        ["source", "resource_tier", "goal_id"], sort=True
+    ):
+        switch_values = all_group["matched_at_switch"]
+        count_1 = int((switch_values == 1).sum())
+        count_2 = int((switch_values == 2).sum())
+        no_switch = int((switch_values == -1).sum())
+        other_switch = int((~switch_values.isin([-1, 1, 2])).sum())
+        print(
+            f"  Q1 filter source={source} tier={tier} goal={goal}: "
+            f"total={len(all_group):,}, switch_1={count_1:,}, "
+            f"switch_2={count_2:,}, no_switch_excluded={no_switch:,}, "
+            f"other_switch_excluded={other_switch:,}",
+            flush=True,
+        )
+
+        # Q1 is specifically the 1-match versus 2-match transition decision.
+        # Never let no-switch or >=3-match initial/session cases dilute these groups.
+        for matched in (1, 2):
+            part = all_group[switch_values == matched]
+            if part.empty:
+                continue
+
             achieved = part["goal_achieved"].to_numpy(dtype=float)
             bg = part["bg_spent"].to_numpy(dtype=float)
             bl = part["bl_spent"].to_numpy(dtype=float)
             score = part["biscuit_score"].to_numpy(dtype=float)
 
-            success_rate = float(achieved.mean())
-            sr_lo, sr_hi = bootstrap_ci(achieved, n_boot, rng)
+            success_rate = float(np.mean(achieved))
+            sr_lo, sr_hi = proportion_ci(achieved)
             bg_lo, bg_hi = bootstrap_ci(bg, n_boot, rng)
             bl_lo, bl_hi = bootstrap_ci(bl, n_boot, rng)
 
             rows.append({
                 "resource_tier": int(tier),
                 "goal_id": int(goal),
-                "matched_at_switch": int(mas),
-                "comparison_group": f"switch_{int(mas)}",
-                "group_label": label(int(mas)),
+                "source": str(source),
+                "matched_at_switch": int(matched),
+                "comparison_group": f"{source}_switch_{matched}",
+                "group_label": (
+                    f"{source}: switch after {matched} matched slot"
+                    f"{'s' if matched != 1 else ''}"
+                ),
                 "biscuit_count": len(part),
-                "biscuit_pct": round(len(part) / total * 100, 1),
+                "biscuit_pct": round(len(part) / len(all_group) * 100, 1),
                 "success_rate": success_rate,
                 "success_ci95_low": sr_lo,
                 "success_ci95_high": sr_hi,
@@ -154,32 +246,46 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
 
     return pd.DataFrame(rows)
 
-
 def print_verdict(summary: pd.DataFrame) -> None:
-    print("\n" + "=" * 60)
-    print("결론: tier/goal별 전환 시점 효율 비교")
-    print("=" * 60)
+    print("\\n" + "=" * 72)
+    print("결론: 실제 전환 표본에서 1매칭 vs 2매칭 비교 (출처별)")
+    print("=" * 72)
 
-    for (tier, goal), group in summary.groupby(["resource_tier", "goal_id"]):
+    if summary.empty:
+        print("비교 가능한 실제 switch_1/switch_2 표본이 없습니다.")
+        return
+
+    for (source, tier, goal), group in summary.groupby(
+        ["source", "resource_tier", "goal_id"], sort=True
+    ):
         a = group[group["matched_at_switch"] == 1]
         b = group[group["matched_at_switch"] == 2]
         if a.empty or b.empty:
-            print(f"tier={tier} goal={goal}: Q1-A 또는 Q1-B 관측 없음")
+            print(
+                f"source={source} tier={tier} goal={goal}: "
+                "switch_1 또는 switch_2 표본 부족"
+            )
             continue
 
-        sr_a = a["success_rate"].values[0]
-        sr_b = b["success_rate"].values[0]
+        sr_a = float(a["success_rate"].iloc[0])
+        sr_b = float(b["success_rate"].iloc[0])
         diff = sr_b - sr_a
-        winner = "Q1-B (2개)" if diff > 0.01 else ("Q1-A (1개)" if diff < -0.01 else "동등")
-        print(
-            f"tier={tier} goal={goal}: "
-            f"Q1-A={sr_a:.3f} Q1-B={sr_b:.3f} diff={diff:+.3f} → {winner}"
+        winner = "2매칭 전환" if diff > 0.01 else (
+            "1매칭 전환" if diff < -0.01 else "차이 작음"
         )
-
+        print(
+            f"source={source} tier={tier} goal={goal}: "
+            f"1매칭={sr_a:.3f} (n={int(a['biscuit_count'].iloc[0]):,}), "
+            f"2매칭={sr_b:.3f} (n={int(b['biscuit_count'].iloc[0]):,}), "
+            f"diff={diff:+.3f} → {winner}"
+        )
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--csv-dir", default="merged")
+    parser.add_argument("--csv-dir", default="merged",
+                        help="general merged_v3 CSV directory")
+    parser.add_argument("--fixed1-dir", default=None,
+                        help="fixed_1 merged_v3 CSV directory; fixed_2 is never loaded")
     parser.add_argument("--output", default="q1_switch_summary.csv")
     parser.add_argument("--bootstrap", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=42)

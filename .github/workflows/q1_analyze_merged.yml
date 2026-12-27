@@ -45,36 +45,41 @@ jobs:
         env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
         run: |
           set -e
-          mkdir -p merged fixed out/tiers
+          mkdir -p merged fixed_1 q1_compare out/tiers
           for T in 0 1 2 3 4; do
             echo "=== tier $T ==="
+            rm -f merged/* fixed_1/* q1_compare/*
+
+            GENERAL_OK=0
+            FIXED1_OK=0
             if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
               --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" \
               --out-dir merged; then
+              GENERAL_OK=1
+            else
+              echo "general tier $T 없음"
+            fi
+
+            if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
+              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" \
+              --out-dir fixed_1; then
+              FIXED1_OK=1
+            else
+              echo "fixed_1 tier $T 없음"
+            fi
+
+            if [ "$GENERAL_OK" -eq 1 ] || [ "$FIXED1_OK" -eq 1 ]; then
               python q1_matched_at_switch_analysis.py \
                 --csv-dir merged \
+                --fixed1-dir fixed_1 \
                 --output "out/tiers/q1_switch_summary_t${T}.csv" \
                 --bootstrap "${{ inputs.bootstrap }}" \
                 --seed "${{ inputs.seed }}"
-              rm -f merged/biscuit_tier_${T}_goal_*_merged.csv
             else
-              echo "general tier $T 없음, 관측 Q1은 건너뛰고 fixed 코호트는 계속 분석"
+              echo "tier $T: general/fixed_1 입력이 모두 없어 관측 Q1 건너뜀"
             fi
 
-            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed \
-              || echo "fixed_1 tier $T 없음"
-            python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v3/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed \
-              || echo "fixed_2 tier $T 없음"
-            if compgen -G "fixed/fixed_*_tier_${T}_goal_*.csv" > /dev/null; then
-              python q1_fixed_policy_analysis.py \
-                --fixed1-dir fixed --fixed2-dir fixed \
-                --output "out/tiers/q1_switch_summary_fixed_t${T}.csv" \
-                --bootstrap "${{ inputs.bootstrap }}" \
-                --seed "${{ inputs.seed }}"
-            fi
-            rm -f fixed/fixed_*_tier_${T}_goal_*.csv
+            rm -f merged/* fixed_1/*
 
             if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
               --pattern "merged_v3/q1_compare/q1_policy_tier_${T}_goal_*_merged.csv" \
@@ -82,7 +87,6 @@ jobs:
               python q1_policy_analysis.py --csv-dir q1_compare \
                 --output-prefix "out/tiers/q1_paired_t${T}" \
                 --bootstrap "${{ inputs.bootstrap }}" --seed "${{ inputs.seed }}"
-              rm -f q1_compare/q1_policy_tier_${T}_goal_*_merged.csv
             else
               echo "q1_compare tier $T 없음, 건너뜀"
             fi
@@ -108,7 +112,6 @@ jobs:
               print(f"{out_path}: {len(files)}개 tier 결합")
 
           combine("out/tiers/q1_switch_summary_t*.csv", "out/q1_switch_summary.csv")
-          combine("out/tiers/q1_switch_summary_fixed_t*.csv", "out/q1_switch_summary_fixed.csv")
 
           paired_files = sorted(glob.glob("out/tiers/q1_paired_t*_summary.csv"))
           if paired_files:
@@ -129,13 +132,6 @@ jobs:
         run: |
           python plot_results.py --q1 out/q1_switch_summary.csv --out-dir out
 
-      - name: Plot Q1 results (forced fixed_1 vs fixed_2)
-        if: hashFiles('out/q1_switch_summary_fixed.csv') != ''
-        run: |
-          mkdir -p out/fixed
-          python plot_results.py --q1 out/q1_switch_summary_fixed.csv --out-dir out/fixed
-          mv out/fixed/q1_plot.png out/q1_plot_fixed.png
-
       - name: Plot paired Q1-A/Q1-B results
         if: hashFiles('out/q1_paired_summary.csv') != ''
         run: |
@@ -151,8 +147,6 @@ jobs:
           path: |
             out/q1_switch_summary.csv
             out/q1_plot.png
-            out/q1_switch_summary_fixed.csv
-            out/q1_plot_fixed.png
             out/q1_paired_summary.csv
             out/q1_paired_difference.csv
             out/q1_plot_paired.png

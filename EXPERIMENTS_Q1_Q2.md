@@ -116,10 +116,11 @@ CI에서는 Q1의 paired output과 재실행 결정론성, Q1 통계 분석, Q2 
 
 ### Q1 그룹 식별
 
-- 관측 경로 분석은 `comparison_group=switch_1/switch_2`를 사용한다. 이 그룹은 실제 `matched_at_switch` 관측값에서 만들어진다.
-- fixed 분석은 `comparison_group=fixed_1/fixed_2`를 사용한다. 이 그룹은 입력 파일 계열로 결정한다. 실제 전환 시점 `matched_at_switch`가 초기 fixed 슬롯 수와 달라질 수 있으므로 진단값으로만 보존하며 실험군을 재분류하지 않는다.
+- 주 관측 분석의 입력 출처는 `general`과 `fixed_1`만 허용한다. `fixed_2`는 Q1에서 제외한다.
+- `matched_at_switch=1` 또는 `2`인 실제 전환 표본만 Q1-A/Q1-B 관측 그룹에 반영한다. `-1`은 무전환으로 제외하며, 3개 이상에서 시작한 표본도 1매칭 대 2매칭 비교 범위 밖이므로 제외 건수만 기록한다.
+- `comparison_group`은 `general_switch_1`, `general_switch_2`, `fixed_1_switch_1`, `fixed_1_switch_2`로 구분한다. 두 출처를 무작정 합산하지 않고 출처별로 비교한다.
+- 별도 paired `q1_compare` 분석은 동일 초기 비스킷 쌍 중 Q1-A와 Q1-B 양쪽 모두 실제 빛도우 전환이 발생한 쌍만 분석한다. 한쪽이라도 전환하지 않은 쌍은 제외 건수로 보고한다.
 - 그래프의 집계 키는 `goal_id × resource_tier × comparison_group`이다. 같은 키가 두 번 나오면 그래프를 그리지 않고 오류를 낸다.
-- fixed_1/fixed_2는 서로 다른 실행에서 생성한 독립 코호트이므로 paired sample로 해석하지 않는다.
 
 ### Q2 그룹 식별 및 표시
 

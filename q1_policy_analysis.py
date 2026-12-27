@@ -140,7 +140,24 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
     rng = np.random.default_rng(seed)
     summary_rows = []
     paired_rows = []
-    for (tier, goal), group in pairs.groupby(["resource_tier", "goal_id"], sort=True):
+    for (tier, goal), all_group in pairs.groupby(["resource_tier", "goal_id"], sort=True):
+        # A paired result is eligible only when both policy trajectories actually
+        # entered the light-dough session. switch_matched == -1 denotes no switch.
+        switched = (
+            (all_group["switch_matched_a"] >= 1)
+            & (all_group["switch_matched_b"] >= 1)
+        )
+        group = all_group.loc[switched].copy()
+        excluded_no_switch = int((~switched).sum())
+        print(
+            f"  paired Q1 tier={tier} goal={goal}: "
+            f"input={len(all_group):,}, included={len(group):,}, "
+            f"excluded_no_switch_pair={excluded_no_switch:,}",
+            flush=True,
+        )
+        if group.empty:
+            continue
+
         for group_name, suffix in (("q1_a", "a"), ("q1_b", "b")):
             success = group[f"success_{suffix}"].to_numpy(dtype=float)
             bg = group[f"bg_spent_{suffix}"].to_numpy(dtype=float)
@@ -157,6 +174,8 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
                                else "Q1-B: switch after 2 matched",
                 "biscuit_count": int(len(group)),
                 "biscuit_pct": 100.0,
+                "pairs_before_switch_filter": int(len(all_group)),
+                "excluded_no_switch_pairs": excluded_no_switch,
                 "success_rate": float(success.mean()),
                 "success_ci95_low": sr_lo,
                 "success_ci95_high": sr_hi,
@@ -178,6 +197,8 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
             "resource_tier": int(tier),
             "goal_id": int(goal),
             "n_pairs": int(len(group)),
+            "pairs_before_switch_filter": int(len(all_group)),
+            "excluded_no_switch_pairs": excluded_no_switch,
             "success_rate_a": float(group["success_a"].mean()),
             "success_rate_b": float(group["success_b"].mean()),
             "paired_success_difference_b_minus_a": float(diff.mean()),
@@ -198,7 +219,6 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
         })
     return pd.DataFrame(summary_rows), pd.DataFrame(paired_rows)
 
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("csv", nargs="*", help="paired Q1 merged CSV files")
@@ -214,6 +234,9 @@ def main():
         paths.extend(glob.glob(str(Path(args.csv_dir) / "q1_policy_tier_*_merged.csv")))
     pairs = _read_pairs(paths)
     summary, paired = analyze_pairs(pairs, args.bootstrap, args.seed)
+    if summary.empty:
+        print("No paired biscuits where both Q1-A and Q1-B actually switched; paired summary skipped.")
+        return
     prefix = Path(args.output_prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)
     summary_path = Path(f"{prefix}_summary.csv")

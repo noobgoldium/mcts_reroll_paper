@@ -112,3 +112,42 @@ def test_mcnemar_large_discordant_count_is_finite():
     from q1_policy_analysis import _exact_mcnemar_p
     value = _exact_mcnemar_p(10000, 11000)
     assert 0.0 <= value <= 1.0
+
+
+
+def test_paired_q1_excludes_pair_when_either_policy_did_not_switch():
+    rows = []
+    rows.extend([_row(0, "Q1-A", 1), _row(0, "Q1-B", 0)])
+    no_switch_a = _row(1, "Q1-A", 1)
+    no_switch_a["switch_matched"] = "-1"
+    no_switch_a["switch_reason"] = "-1"
+    rows.extend([no_switch_a, _row(1, "Q1-B", 1)])
+    source = Path("ignored.csv")
+    frame_rows = rows
+
+    # Build a compact paired frame using the same fields the CSV reader emits.
+    import pandas as pd
+    from q1_policy_analysis import analyze_pairs
+    records = []
+    for biscuit_id in (0, 1):
+        a = next(row for row in frame_rows if row["biscuit_id"] == str(biscuit_id) and row["policy"] == "Q1-A")
+        b = next(row for row in frame_rows if row["biscuit_id"] == str(biscuit_id) and row["policy"] == "Q1-B")
+        records.append({
+            "resource_tier": 0,
+            "goal_id": 0,
+            "success_a": float(a["goal_achieved"]),
+            "success_b": float(b["goal_achieved"]),
+            "bg_spent_a": float(a["bg_spent"]),
+            "bg_spent_b": float(b["bg_spent"]),
+            "bl_spent_a": float(a["bl_spent"]),
+            "bl_spent_b": float(b["bl_spent"]),
+            "final_score_a": float(a["final_score"]),
+            "final_score_b": float(b["final_score"]),
+            "switch_matched_a": int(a["switch_matched"]),
+            "switch_matched_b": int(b["switch_matched"]),
+        })
+    summary, paired = analyze_pairs(pd.DataFrame(records), n_boot=100, seed=42)
+    assert summary["biscuit_count"].tolist() == [1, 1]
+    assert summary["excluded_no_switch_pairs"].tolist() == [1, 1]
+    assert paired.iloc[0]["n_pairs"] == 1
+    assert paired.iloc[0]["excluded_no_switch_pairs"] == 1

@@ -33,6 +33,10 @@ SOURCE_MARKERS = {
 }
 
 Q1_GROUPS = {
+    "general_switch_1": ("General · switch after 1 match", "#257de0"),
+    "general_switch_2": ("General · switch after 2 matches", "#f47230"),
+    "fixed_1_switch_1": ("Fixed-1 · switch after 1 match", "#00b894"),
+    "fixed_1_switch_2": ("Fixed-1 · switch after 2 matches", "#f2a600"),
     "switch_1": ("Switch after 1 match (observed)", "#257de0"),
     "switch_2": ("Switch after 2 matches (observed)", "#f47230"),
     "q1_a": ("Q1-A paired policy", "#257de0"),
@@ -65,16 +69,21 @@ plt.rcParams.update({
 
 def _q1_groups(df: pd.DataFrame) -> list[str]:
     available = set(df["comparison_group"].astype(str))
+    source_groups = [
+        "general_switch_1", "general_switch_2",
+        "fixed_1_switch_1", "fixed_1_switch_2",
+    ]
+    observed_source_groups = [key for key in source_groups if key in available]
+    if observed_source_groups:
+        return observed_source_groups
+
     for pair in (["switch_1", "switch_2"], ["fixed_1", "fixed_2"], ["q1_a", "q1_b"]):
         if set(pair).issubset(available):
             return pair
     known = [key for key in Q1_GROUPS if key in available]
-    if len(known) >= 2:
+    if known:
         return known
-    raise ValueError(
-        "Q1 summary must contain both switch_1/switch_2 or fixed_1/fixed_2 "
-        f"comparison groups; found {sorted(available)}"
-    )
+    raise ValueError(f"Q1 summary contains no recognized comparison groups: {sorted(available)}")
 
 
 def plot_q1(df: pd.DataFrame, out_path: str) -> None:
@@ -94,7 +103,7 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
         fontsize=13, fontweight="bold", color=TEXT_PRI,
     )
 
-    bar_w = 0.35
+    bar_w = min(0.35, 0.82 / len(groups))
     x = np.arange(len(tiers))
     lookup = df.set_index(["goal_id", "resource_tier", "comparison_group"], verify_integrity=True)
 
@@ -128,7 +137,7 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
             offset = bar_w * (group_idx - (len(groups) - 1) / 2)
             label, color = Q1_GROUPS.get(group_name, (group_name, "#777777"))
             bars = ax.bar(
-                x + offset, heights, bar_w - 0.04,
+                x + offset, heights, bar_w * 0.84,
                 color=color, alpha=0.88, label=label, zorder=3,
             )
             ax.errorbar(
@@ -163,7 +172,12 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
     fig.legend(handles=handles, loc="lower center", ncol=len(handles),
                frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.02))
 
-    if all(group.startswith("switch_") for group in groups):
+    if any(group.startswith(("general_switch_", "fixed_1_switch_")) for group in groups):
+        note = (
+            "Only observed switch-at-1/switch-at-2 biscuits from general and fixed_1 are included; "
+            "no-switch and fixed_2 samples are excluded."
+        )
+    elif all(group.startswith("switch_") for group in groups):
         note = "Observed MCTS trajectories; not a randomized causal comparison."
     elif all(group.startswith("fixed_") for group in groups):
         note = "Fixed-slot groups are independent cohorts; not a paired-biscuit comparison."
