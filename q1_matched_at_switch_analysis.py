@@ -194,7 +194,16 @@ def proportion_ci(values: np.ndarray, confidence_z: float = 1.959963984540054):
     half = confidence_z * np.sqrt(
         p * (1.0 - p) / n + z2 / (4.0 * n * n)
     ) / denominator
-    return max(0.0, center - half), min(1.0, center + half)
+    lower = max(0.0, center - half)
+    upper = min(1.0, center + half)
+    # Wilson's interval touches the domain boundary exactly for all-zero/all-one
+    # samples. Floating-point cancellation can otherwise leave a tiny positive
+    # lower bound at p=0 (or upper bound below 1 at p=1).
+    if p == 0.0:
+        lower = 0.0
+    if p == 1.0:
+        upper = 1.0
+    return lower, upper
 
 
 def label(mas: int) -> str:

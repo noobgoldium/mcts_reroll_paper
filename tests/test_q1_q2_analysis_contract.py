@@ -10,7 +10,7 @@ from analysis_io import (
 )
 from mcts_csv_schema import expected_header
 from plot_results import plot_q1, plot_q1_progress, plot_q2
-from q1_matched_at_switch_analysis import aggregate_file, analyze
+from q1_matched_at_switch_analysis import aggregate_file, analyze, proportion_ci
 from q2_regression import summarize_curve
 
 
@@ -49,6 +49,15 @@ def _q1_rows():
         })
     return pd.DataFrame(rows)
 
+
+
+def test_wilson_interval_has_exact_boundary_for_zero_and_all_successes():
+    low_zero, high_zero = proportion_ci(np.zeros(250, dtype=float))
+    low_one, high_one = proportion_ci(np.ones(250, dtype=float))
+    assert low_zero == 0.0
+    assert high_zero > 0.0
+    assert low_one < 1.0
+    assert high_one == 1.0
 
 def test_q1_v2_roundtrip_and_plot(tmp_path):
     path = tmp_path / "q1.csv"

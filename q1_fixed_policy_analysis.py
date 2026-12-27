@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from analysis_io import write_analysis_csv
-from q1_matched_at_switch_analysis import aggregate_file, bootstrap_ci
+from q1_matched_at_switch_analysis import aggregate_file, bootstrap_ci, proportion_ci
 
 
 def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
@@ -75,7 +75,7 @@ def analyze_fixed(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFram
         mcts_reward = group["mcts_reward"].to_numpy(dtype=float)
 
         success_rate = float(np.nanmean(achieved))
-        success_lo, success_hi = bootstrap_ci(achieved, n_boot, rng)
+        success_lo, success_hi = proportion_ci(achieved)
         progress_lo, progress_hi = bootstrap_ci(goal_progress, n_boot, rng)
         best_progress_lo, best_progress_hi = bootstrap_ci(best_goal_progress, n_boot, rng)
         reward_lo, reward_hi = bootstrap_ci(mcts_reward, n_boot, rng)
