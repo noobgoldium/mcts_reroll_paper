@@ -490,8 +490,9 @@ def run_local(args) -> pd.DataFrame:
     specs = [
         (args.general_dir, "biscuit_tier_*_goal_*_merged.csv", "general"),
         (args.fixed1_dir, "fixed_1_tier_*_goal_*.csv", "fixed_1"),
-        (args.fixed2_dir, "fixed_2_tier_*_goal_*.csv", "fixed_2"),
     ]
+    if args.include_fixed2:
+        specs.append((args.fixed2_dir, "fixed_2_tier_*_goal_*.csv", "fixed_2"))
     accumulator = TransitionAccumulator()
     for directory, pattern, source in specs:
         paths = _local_files(directory, pattern)
@@ -515,8 +516,9 @@ def run_huggingface(args) -> pd.DataFrame:
     patterns = [
         (f"merged_v3/general/biscuit_tier_{tier}_goal_*_merged.csv", "general"),
         (f"merged_v3/fixed/fixed_1_tier_{tier}_goal_*.csv", "fixed_1"),
-        (f"merged_v3/fixed/fixed_2_tier_{tier}_goal_*.csv", "fixed_2"),
     ]
+    if args.include_fixed2:
+        patterns.append((f"merged_v3/fixed/fixed_2_tier_{tier}_goal_*.csv", "fixed_2"))
     matches = []
     for pattern, source in patterns:
         for filename in sorted(all_files):
@@ -524,7 +526,7 @@ def run_huggingface(args) -> pd.DataFrame:
                 matches.append((filename, source))
     if not matches:
         print(
-            f"No merged_v3 general/fixed_1/fixed_2 files found for tier {tier}; "
+            f"No selected merged_v3 source files found for tier {tier}; "
             "writing an empty tier summary.",
             flush=True,
         )
@@ -687,6 +689,10 @@ def main():
     parser.add_argument("--general-dir", default="merged")
     parser.add_argument("--fixed1-dir", default="fixed_1")
     parser.add_argument("--fixed2-dir", default="fixed_2")
+    parser.add_argument(
+        "--no-fixed2", dest="include_fixed2", action="store_false", default=True,
+        help="Exclude fixed_2 trajectories from the pooled Q1 analysis",
+    )
     parser.add_argument("--staging-dir", default="raw_staging")
     parser.add_argument("--disk-reserve-gb", type=float, default=2.0)
     parser.add_argument("--disk-safety-factor", type=float, default=1.20)
@@ -732,7 +738,8 @@ def main():
         )
     print(f"Summary saved: {output}", flush=True)
     print("All observed transitions included regardless of achievement/completion.", flush=True)
-    print("general, fixed_1, and fixed_2 are pooled; q1_compare is not loaded.", flush=True)
+    selected_sources = "general, fixed_1" + (", fixed_2" if args.include_fixed2 else "")
+    print(f"{selected_sources} are pooled; q1_compare is not loaded.", flush=True)
     print("Interpretation: conditional observational comparison, not a randomized causal effect.", flush=True)
 
 
