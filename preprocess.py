@@ -97,7 +97,7 @@ def arrow_schema():
 
 def needed_columns(header: list[str]) -> list[str]:
     """CSV에서 읽어야 하는 컬럼 (SPEC 컬럼 + q 유도에 필요한 보조 컬럼)."""
-    extra = ["q_stop_visits"]
+    extra = ["q_stop_visits", "fixed_slot_policy_version"]
     want = set(SPEC_NAMES) | set(extra)
     return [c for c in header if c in want]
 
@@ -127,6 +127,13 @@ def transform(df: pd.DataFrame) -> tuple[dict, dict]:
     """원본 청크(float64) → (Parquet 컬럼 dict, 통계). 유효하지 않은 행은 제거."""
     stats = {"raw": len(df), "valid": 0, "new_rows": 0, "new_violations": 0,
              "legacy_rows": 0, "legacy_best_not_legal": 0}
+    if "fixed_slot_policy_version" in df.columns:
+        versions = pd.to_numeric(df["fixed_slot_policy_version"], errors="coerce")
+        if versions.isna().any() or not versions.eq(1).all():
+            raise ValueError(
+                "unsupported fixed_slot_policy_version values: "
+                f"{sorted(versions.dropna().unique().tolist())}"
+            )
     for col in REQUIRED:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 

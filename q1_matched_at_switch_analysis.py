@@ -70,6 +70,13 @@ def aggregate_file(
     df = pd.read_csv(path, usecols=read_columns)
     for col in read_columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
+    if "fixed_slot_policy_version" in df.columns:
+        versions = df["fixed_slot_policy_version"].dropna().unique()
+        if df["fixed_slot_policy_version"].isna().any() or not np.isin(versions, [1]).all():
+            raise ValueError(
+                f"{path}: unsupported fixed_slot_policy_version values "
+                f"{sorted(versions.tolist())}"
+            )
     df = df.dropna(subset=[
         "biscuit_id", "decision_step", "matched_at_switch", "terminal_reason"
     ])

@@ -8,7 +8,9 @@ from analysis_io import (
     read_q2_summary,
     write_analysis_csv,
 )
-from mcts_csv_schema import expected_header
+from mcts_csv_schema import (
+    FIXED_HEADER, LEGACY_FIXED_HEADER, expected_header, validate_header,
+)
 from plot_results import plot_q1, plot_q1_progress, plot_q2
 from q1_matched_at_switch_analysis import (
     aggregate_file, analyze, proportion_ci, _load_source_records,
@@ -296,6 +298,49 @@ def test_q1_loader_skips_legacy_fixed_csv_without_enforcement_version(tmp_path):
         str(tmp_path), "fixed_1_tier_*_goal_*.csv", "fixed", "fixed_1"
     )
     assert frames == []
+
+
+def test_fixed_header_legacy_compatibility_is_explicit_opt_in():
+    assert validate_header(
+        LEGACY_FIXED_HEADER, "fixed", "legacy-fixed.csv",
+        allow_legacy_fixed=True,
+    ) == LEGACY_FIXED_HEADER
+    with pytest.raises(ValueError, match="header mismatch"):
+        validate_header(LEGACY_FIXED_HEADER, "fixed", "legacy-fixed.csv")
+    assert validate_header(FIXED_HEADER, "fixed") == FIXED_HEADER
+
+
+def test_q1_fixed2_legacy_aggregate_requires_explicit_opt_in(tmp_path):
+    import csv
+
+    legacy_header = list(LEGACY_FIXED_HEADER)
+    path = tmp_path / "fixed_2_tier_0_goal_0.csv"
+    row = {column: "0" for column in legacy_header}
+    row.update({
+        "goal_id": "0",
+        "resource_tier": "0",
+        "biscuit_id": "5",
+        "matched_at_switch": "2",
+        "terminal_reason": "2",
+        "decision_step": "0",
+        "progress": "0.5",
+        "fixed_slot_mask": "3",
+        "slot0_opt_idx": "5",
+        "slot0_value": "6.0",
+        "slot1_opt_idx": "5",
+        "slot1_value": "6.0",
+        "biscuit_score": "100",
+    })
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=legacy_header)
+        writer.writeheader()
+        writer.writerow(row)
+    with pytest.raises(ValueError, match="header mismatch"):
+        aggregate_file(str(path), schema_kind="fixed")
+    frame = aggregate_file(
+        str(path), schema_kind="fixed", allow_legacy_fixed=True
+    )
+    assert bool(frame.loc[0, "fixed_slot_integrity"]) is True
 
 def _q2_events():
     rows = []

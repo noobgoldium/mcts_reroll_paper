@@ -159,7 +159,7 @@ def load_slot_events(sources):
         if not files and source_label == "general":
             # chunk 단위 CSV (merged 전) fallback — general 소스에만 적용.
             files = sorted(glob.glob(os.path.join(csv_dir, "biscuit_tier_*.csv")))
-        per_source_files[source_label] = len(files)
+        per_source_files[source_label] = 0
         # 파일(tier x goal) 단위로 이벤트만 추출한다: 전체 행을 메모리에 모으지 않는다.
         for path in files:
             header = pd.read_csv(path, nrows=0).columns.tolist()
@@ -185,7 +185,21 @@ def load_slot_events(sources):
                     f"{path}: Q2 슬롯 이벤트 컬럼 누락: {missing}. "
                     "새 86열 엔진으로 CSV를 다시 생성해야 합니다."
                 )
-            frame = pd.read_csv(path, usecols=usecols)
+            file_usecols = usecols + (
+                ["fixed_slot_policy_version"]
+                if "fixed_slot_policy_version" in header else []
+            )
+            frame = pd.read_csv(path, usecols=file_usecols)
+            if "fixed_slot_policy_version" in frame.columns:
+                versions = pd.to_numeric(
+                    frame["fixed_slot_policy_version"], errors="coerce"
+                )
+                if versions.isna().any() or not versions.eq(1).all():
+                    raise ValueError(
+                        f"{path}: unsupported fixed_slot_policy_version values "
+                        f"{sorted(versions.dropna().unique().tolist())}"
+                    )
+            per_source_files[source_label] += 1
             fr, gen, bad = _extract_events(frame, os.path.basename(path), 0)
             for f in fr:
                 f["source"] = source_label
