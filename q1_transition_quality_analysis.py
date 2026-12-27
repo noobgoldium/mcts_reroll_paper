@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Disk-bounded Q1 transition analysis for general and fixed_1 trajectories.
+"""Disk-bounded Q1 transition analysis for general, fixed_1, and fixed_2 trajectories.
 
 Every biscuit with an observed transition (matched_at_switch >= 0) is included,
 irrespective of goal achievement or trajectory completion. The raw CSV is read
 in chunks and reduced to one compact episode record before the next file is
 downloaded. Episode metrics are immediately accumulated into graph-ready
-group statistics; raw episode frames are discarded. No fixed_2 or q1_compare
-input is used.
+group statistics; raw episode frames are discarded. All three sources are
+pooled; q1_compare input is not used.
 
 relative_goal_q is a post-hoc reward proxy at the last observed state:
     (2 * last_relative_goal_quality)^3 + (score_at_last_observed / 200) * 0.1
@@ -308,7 +308,7 @@ class TransitionAccumulator:
         if episodes.empty:
             return
         observed = episodes.loc[episodes["matched_at_switch"].ge(0)]
-        # Pool general and fixed_1 observations; source is not a grouping dimension.
+        # Pool general, fixed_1, and fixed_2 observations; source is not a grouping dimension.
         group_columns = ["resource_tier", "goal_id", "matched_at_switch"]
         for key, part in observed.groupby(group_columns, sort=True):
             key = (int(key[0]), int(key[1]), int(key[2]))
@@ -381,7 +381,7 @@ class TransitionAccumulator:
                 "bl_spent_mean": state["bl_spent_sum"] / count,
             })
             print(
-                f"{source} tier={tier} goal={goal} switch_matched={matched}: "
+                f"combined tier={tier} goal={goal} switch_matched={matched}: "
                 f"n={count:,}, quality={last.mean:.4f}, "
                 f"relative_Q={relative_q.mean:.4f}, "
                 f"completed={state['completed_count']:,}",
@@ -487,6 +487,7 @@ def run_local(args) -> pd.DataFrame:
     specs = [
         (args.general_dir, "biscuit_tier_*_goal_*_merged.csv", "general"),
         (args.fixed1_dir, "fixed_1_tier_*_goal_*.csv", "fixed_1"),
+        (args.fixed2_dir, "fixed_2_tier_*_goal_*.csv", "fixed_2"),
     ]
     accumulator = TransitionAccumulator()
     for directory, pattern, source in specs:
@@ -511,6 +512,7 @@ def run_huggingface(args) -> pd.DataFrame:
     patterns = [
         (f"merged_v3/general/biscuit_tier_{tier}_goal_*_merged.csv", "general"),
         (f"merged_v3/fixed/fixed_1_tier_{tier}_goal_*.csv", "fixed_1"),
+        (f"merged_v3/fixed/fixed_2_tier_{tier}_goal_*.csv", "fixed_2"),
     ]
     matches = []
     for pattern, source in patterns:
@@ -519,7 +521,7 @@ def run_huggingface(args) -> pd.DataFrame:
                 matches.append((filename, source))
     if not matches:
         print(
-            f"No merged_v3 general/fixed_1 files found for tier {tier}; "
+            f"No merged_v3 general/fixed_1/fixed_2 files found for tier {tier}; "
             "writing an empty tier summary.",
             flush=True,
         )
@@ -616,6 +618,7 @@ def main():
     parser.add_argument("--tier", type=int, choices=range(5))
     parser.add_argument("--general-dir", default="merged")
     parser.add_argument("--fixed1-dir", default="fixed_1")
+    parser.add_argument("--fixed2-dir", default="fixed_2")
     parser.add_argument("--staging-dir", default="raw_staging")
     parser.add_argument("--disk-reserve-gb", type=float, default=2.0)
     parser.add_argument("--disk-safety-factor", type=float, default=1.20)
@@ -661,7 +664,7 @@ def main():
         )
     print(f"Summary saved: {output}", flush=True)
     print("All observed transitions included regardless of achievement/completion.", flush=True)
-    print("fixed_2 and q1_compare are not loaded.", flush=True)
+    print("general, fixed_1, and fixed_2 are pooled; q1_compare is not loaded.", flush=True)
     print("Interpretation: conditional observational comparison, not a randomized causal effect.", flush=True)
 
 
