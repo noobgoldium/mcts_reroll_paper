@@ -68,7 +68,8 @@ jobs:
               --disk-safety-factor "1.20" \
               --output "out/tiers/q1_transition_quality_t${T}.csv" \
               --bootstrap "${{ inputs.bootstrap }}" \
-              --seed "${{ inputs.seed }}"
+              --seed "${{ inputs.seed }}" \
+              --no-plots
             rm -rf raw_staging/*
             df -h .
           done
