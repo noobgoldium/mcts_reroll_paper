@@ -312,6 +312,17 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
         biscuits = biscuits.copy()
         biscuits["source"] = "general"
 
+    # Keep the public analyze() helper usable with compact in-memory records too;
+    # aggregate_file() always supplies these audited fields for real CSV inputs.
+    defaults = {
+        "fixed_slot_integrity": True,
+        "trajectory_complete": True,
+        "underexplored_stop": False,
+    }
+    for column, default in defaults.items():
+        if column not in biscuits.columns:
+            biscuits[column] = default
+
     allowed_sources = {"general", "fixed_1"}
     unsupported = ~biscuits["source"].astype(str).isin(allowed_sources)
     if unsupported.any():
@@ -363,6 +374,45 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 flush=True,
             )
             if part.empty:
+                nan = float("nan")
+                rows.append({
+                    "resource_tier": int(tier),
+                    "goal_id": int(goal),
+                    "source": str(source),
+                    "matched_at_switch": int(matched),
+                    "comparison_group": f"{source}_switch_{matched}",
+                    "group_label": (
+                        f"{source}: switch after {matched} matched slot"
+                        f"{'s' if matched != 1 else ''}"
+                    ),
+                    "biscuit_count": 0,
+                    "observed_biscuit_count": len(observed_part),
+                    "incomplete_count": incomplete_count,
+                    "underexplored_stop_count": underexplored_stop_count,
+                    "completion_rate": 0.0,
+                    "biscuit_pct": 0.0,
+                    "success_count": 0,
+                    "partial_progress_count": 0,
+                    "success_rate": nan,
+                    "success_ci95_low": nan,
+                    "success_ci95_high": nan,
+                    "goal_progress_mean": nan,
+                    "goal_progress_ci95_low": nan,
+                    "goal_progress_ci95_high": nan,
+                    "best_goal_progress_mean": nan,
+                    "best_goal_progress_ci95_low": nan,
+                    "best_goal_progress_ci95_high": nan,
+                    "mcts_reward_mean": nan,
+                    "mcts_reward_ci95_low": nan,
+                    "mcts_reward_ci95_high": nan,
+                    "bg_spent_mean": nan,
+                    "bg_spent_ci95_low": nan,
+                    "bg_spent_ci95_high": nan,
+                    "bl_spent_mean": nan,
+                    "bl_spent_ci95_low": nan,
+                    "bl_spent_ci95_high": nan,
+                    "score_mean": nan,
+                })
                 continue
 
             achieved = part["goal_achieved"].to_numpy(dtype=float)
@@ -438,10 +488,24 @@ def print_verdict(summary: pd.DataFrame) -> None:
     ):
         a = group[group["matched_at_switch"] == 1]
         b = group[group["matched_at_switch"] == 2]
-        if a.empty or b.empty:
+        if (
+            a.empty or b.empty
+            or int(a["biscuit_count"].iloc[0]) == 0
+            or int(b["biscuit_count"].iloc[0]) == 0
+        ):
+            a_text = (
+                f"{int(a['biscuit_count'].iloc[0])}/"
+                f"{int(a['observed_biscuit_count'].iloc[0])}"
+                if not a.empty else "0/0"
+            )
+            b_text = (
+                f"{int(b['biscuit_count'].iloc[0])}/"
+                f"{int(b['observed_biscuit_count'].iloc[0])}"
+                if not b.empty else "0/0"
+            )
             print(
                 f"source={source} tier={tier} goal={goal}: "
-                "switch_1 또는 switch_2 표본 부족"
+                f"완료 표본 부족 (switch_1={a_text}, switch_2={b_text})"
             )
             continue
 
