@@ -342,6 +342,34 @@ def test_q1_fixed2_legacy_aggregate_requires_explicit_opt_in(tmp_path):
     )
     assert bool(frame.loc[0, "fixed_slot_integrity"]) is True
 
+
+def test_q1_fixed_aggregate_rejects_invalid_new_policy_version(tmp_path):
+    import csv
+
+    path = tmp_path / "fixed_1_tier_0_goal_0.csv"
+    header = expected_header("fixed")
+    row = {column: "0" for column in header}
+    row.update({
+        "goal_id": "0",
+        "resource_tier": "0",
+        "biscuit_id": "8",
+        "matched_at_switch": "1",
+        "terminal_reason": "2",
+        "decision_step": "0",
+        "progress": "0.25",
+        "fixed_slot_mask": "1",
+        "fixed_slot_policy_version": "0",
+        "slot0_opt_idx": "5",
+        "slot0_value": "6.0",
+        "biscuit_score": "100",
+    })
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerow(row)
+    with pytest.raises(ValueError, match="unsupported fixed_slot_policy_version"):
+        aggregate_file(str(path), schema_kind="fixed")
+
 def _q2_events():
     rows = []
     for source, score in (("general", 0.95), ("fixed_1", 0.80), ("fixed_2", 0.70)):

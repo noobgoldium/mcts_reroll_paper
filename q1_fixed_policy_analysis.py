@@ -22,20 +22,19 @@ def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
         raise FileNotFoundError(f"CSV 없음: {csv_dir}/{pattern}")
     frames = []
     for i, path in enumerate(files, 1):
-        try:
-            df = aggregate_file(
-                path, schema_kind="fixed",
-                allow_legacy_fixed=(fixed_slots == 2),
+        header = pd.read_csv(path, nrows=0).columns.tolist()
+        legacy_fixed = "fixed_slot_policy_version" not in header
+        if legacy_fixed and fixed_slots == 1:
+            print(
+                f"  구버전 fixed_1 CSV 제외: {os.path.basename(path)}; "
+                "수정된 엔진으로 재생성 필요",
+                flush=True,
             )
-        except ValueError as exc:
-            if "fixed_slot_policy_version" in str(exc):
-                print(
-                    f"  구버전 fixed CSV 제외: {os.path.basename(path)}; "
-                    "수정된 엔진으로 재생성 필요",
-                    flush=True,
-                )
-                continue
-            raise
+            continue
+        df = aggregate_file(
+            path, schema_kind="fixed",
+            allow_legacy_fixed=(legacy_fixed and fixed_slots == 2),
+        )
         mismatch = df["matched_at_switch"] != fixed_slots
         if mismatch.any():
             observed = df.loc[mismatch, "matched_at_switch"].value_counts().sort_index().to_dict()
