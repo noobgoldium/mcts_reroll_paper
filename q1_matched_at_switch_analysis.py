@@ -37,10 +37,11 @@ REQUIRED = [
 def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     """한 CSV(tier x goal)를 biscuit 단위 결과 1행으로 축약한다.
 
-    각 행의 bg_spent/bl_spent/biscuit_score/goal_achieved는 그 결정 시점의 '현재 값'이다.
-    decision_step==0 행은 항상 소비 0, 초기 점수이므로 biscuit의 최종 결과는
-    최대 decision_step 행(경로의 마지막 상태)에서 읽어야 한다.
-    행 순서에 의존하지 않도록 decision_step 으로 선택한다.
+    progress/bg_spent/bl_spent/biscuit_score는 각 결정 시점의 현재 값이므로
+    최대 decision_step 행에서 종료 상태 값을 읽는다. goal_achieved는 경로 중
+    한 번이라도 목표를 달성했는지 보기 위해 비스킷별 max를 별도로 보존하고,
+    best_goal_progress는 경로 전체에서 관측된 최대 progress로 계산한다.
+    행 순서에 의존하지 않도록 decision_step으로 종료 상태를 선택한다.
     """
     header = pd.read_csv(path, nrows=0).columns.tolist()
     validate_mcts_header(header, schema_kind, path)
@@ -337,9 +338,9 @@ def print_verdict(summary: pd.DataFrame) -> None:
         b_n = int(b["biscuit_count"].iloc[0])
         print(
             f"source={source} tier={tier} goal={goal}: "
-            f"1매칭 성공={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
-            f"진행도={progress_a * 100:.2f}%; "
-            f"2매칭 성공={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
+            f"1매칭 경로 내 달성률={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
+            f"종료 진행도={progress_a * 100:.2f}%; "
+            f"2매칭 경로 내 달성률={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
             f"진행도={progress_b * 100:.2f}%; "
             f"진행도 차이={progress_diff * 100:+.2f}%p → {winner}"
         )
