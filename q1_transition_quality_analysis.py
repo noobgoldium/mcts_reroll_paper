@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Post-hoc Q1 transition analysis across general, fixed_1 and fixed_2 trajectories.
+"""Disk-bounded Q1 transition analysis for general and fixed_1 trajectories.
 
-Every biscuit with an observed light-dough transition (matched_at_switch >= 1)
-is included, regardless of goal achievement or trajectory completion. Goal
-quality is reconstructed from the persisted four slot option/value pairs.
-The recalculated Q-like score is a post-hoc return proxy, not an MCTS tree Q:
-    relative_goal_q = (2 * best_relative_goal_quality)^3
-                      + (biscuit_score_at_best_quality / 200) * 0.1
+Every biscuit with an observed transition (matched_at_switch >= 0) is included,
+irrespective of goal achievement or trajectory completion. The raw CSV is read
+in chunks and reduced to one compact episode record before the next file is
+downloaded. No fixed_2 or q1_compare input is used.
+
+relative_goal_q is a post-hoc reward proxy:
+    (2 * best_relative_goal_quality)^3 + (score_at_best_quality / 200) * 0.1
+It is not an MCTS tree Q-value.
 """
 from __future__ import annotations
 
 import argparse
-import glob
+import fnmatch
+import gc
 import os
+import shutil
 from pathlib import Path
 
 import matplotlib
@@ -33,264 +37,475 @@ SLOT_COLUMNS = [
     name for slot in range(4)
     for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
 ]
+KEY_COLUMNS = ["biscuit_id"]
+CHUNK_ROWS = 50_000
+BOOT_MAX_N = 20_000
+BOOT_BATCH = 100
+SOURCES = ("general", "fixed_1")
 
 
-def _fixed_integrity(frame: pd.DataFrame) -> pd.Series:
-    keys = ["resource_tier", "goal_id", "biscuit_id"]
-    first_mask = frame.groupby(keys, sort=False)["fixed_slot_mask"].transform("first")
+def _fixed_chunk_integrity(frame: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
+    """Check mask stability and locked-slot values within a chunk."""
+    grouped = frame.groupby("biscuit_id", sort=False)
+    first_mask = grouped["fixed_slot_mask"].transform("first")
     ok = frame["fixed_slot_mask"].eq(first_mask)
+    first_rows = grouped.head(1).set_index("biscuit_id")
     for slot in range(4):
         locked = (first_mask.astype("int64") & (1 << slot)).ne(0)
-        first_opt = frame.groupby(keys, sort=False)[f"slot{slot}_opt_idx"].transform("first")
-        first_val = frame.groupby(keys, sort=False)[f"slot{slot}_value"].transform("first")
+        first_opt = grouped[f"slot{slot}_opt_idx"].transform("first")
+        first_value = grouped[f"slot{slot}_value"].transform("first")
         same = frame[f"slot{slot}_opt_idx"].eq(first_opt) & np.isclose(
-            frame[f"slot{slot}_value"].to_numpy(float),
-            first_val.to_numpy(float), rtol=0.0, atol=1e-5,
+            frame[f"slot{slot}_value"].to_numpy(dtype=float),
+            first_value.to_numpy(dtype=float), rtol=0.0, atol=1e-5,
         )
         ok &= ~locked | same
-    return ok
+    by_biscuit = ok.groupby(frame["biscuit_id"], sort=False).all()
+    return by_biscuit, first_rows
 
 
-def load_file(path: str, source: str) -> pd.DataFrame:
+def process_file_streaming(path: str | Path, source: str) -> pd.DataFrame:
+    """Reduce one raw trajectory CSV to compact per-biscuit records.
+
+    A raw file is never loaded in full. Episode state is retained in a compact
+    dictionary, so a biscuit spanning two CSV chunks is still handled correctly.
+    """
+    path = Path(path)
     kind = "general" if source == "general" else "fixed"
     header = pd.read_csv(path, nrows=0).columns.tolist()
-    validate_header(header, kind, path, allow_legacy_fixed=(kind == "fixed" and
-                    "fixed_slot_policy_version" not in header))
+    validate_header(
+        header, kind, str(path),
+        allow_legacy_fixed=(kind == "fixed" and "fixed_slot_policy_version" not in header),
+    )
     missing = set(REQUIRED + SLOT_COLUMNS) - set(header)
     if missing:
-        raise ValueError(f"{path}: missing required columns {sorted(missing)}")
-    extra_fixed = ["fixed_slot_mask"]
+        raise ValueError(f"{path}: required columns missing: {sorted(missing)}")
+    if kind == "fixed" and "fixed_slot_mask" not in header:
+        raise ValueError(f"{path}: fixed_slot_mask missing")
+
+    columns = REQUIRED + SLOT_COLUMNS
     if kind == "fixed":
-        if "fixed_slot_mask" not in header:
-            raise ValueError(f"{path}: fixed_slot_mask missing")
-    columns = REQUIRED + SLOT_COLUMNS + (extra_fixed if kind == "fixed" else [])
+        columns.append("fixed_slot_mask")
     if "fixed_slot_policy_version" in header:
         columns.append("fixed_slot_policy_version")
-    frame = pd.read_csv(path, usecols=columns)
-    for col in columns:
-        frame[col] = pd.to_numeric(frame[col], errors="coerce")
-    if "fixed_slot_policy_version" in frame:
-        versions = frame["fixed_slot_policy_version"].dropna().unique()
-        if frame["fixed_slot_policy_version"].isna().any() or not np.isin(versions, [1]).all():
-            raise ValueError(f"{path}: unsupported fixed_slot_policy_version")
-    frame = frame.dropna(subset=[
-        "biscuit_id", "resource_tier", "goal_id", "decision_step", "matched_at_switch"
-    ]).copy()
-    frame["goal_quality"] = goal_quality_from_frame(frame)
-    frame["source"] = source
-    frame["fixed_slot_integrity"] = _fixed_integrity(frame) if kind == "fixed" else True
-    return frame
 
+    states: dict[int, dict] = {}
+    reader = pd.read_csv(path, usecols=columns, chunksize=CHUNK_ROWS)
+    for chunk_number, frame in enumerate(reader, 1):
+        for column in columns:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        if "fixed_slot_policy_version" in frame:
+            versions = frame["fixed_slot_policy_version"].dropna().unique()
+            if frame["fixed_slot_policy_version"].isna().any() or not np.isin(versions, [1]).all():
+                raise ValueError(f"{path}: unsupported fixed_slot_policy_version")
 
-def load_records(general_dir: str, fixed1_dir: str, fixed2_dir: str) -> pd.DataFrame:
-    specs = [
-        (general_dir, "biscuit_tier_*_goal_*_merged.csv", "general"),
-        (fixed1_dir, "fixed_1_tier_*_goal_*.csv", "fixed_1"),
-        (fixed2_dir, "fixed_2_tier_*_goal_*.csv", "fixed_2"),
-    ]
-    frames = []
-    for directory, pattern, source in specs:
-        paths = sorted(glob.glob(os.path.join(directory, pattern)))
-        print(f"{source}: {len(paths)} CSV file(s)", flush=True)
-        for i, path in enumerate(paths, 1):
-            part = load_file(path, source)
-            frames.append(part)
-            print(f"  [{i}/{len(paths)}] {Path(path).name}: {len(part):,} rows", flush=True)
-    if not frames:
-        raise FileNotFoundError("general/fixed_1/fixed_2 merged_v3 CSV를 찾지 못했습니다.")
-    return pd.concat(frames, ignore_index=True)
+        frame = frame.dropna(subset=REQUIRED + SLOT_COLUMNS).copy()
+        if frame.empty:
+            continue
+        frame.sort_values(["biscuit_id", "decision_step"], kind="stable", inplace=True)
+        frame["goal_quality"] = goal_quality_from_frame(frame)
+
+        chunk_integrity = None
+        chunk_first = None
+        if kind == "fixed":
+            chunk_integrity, chunk_first = _fixed_chunk_integrity(frame)
+        grouped = frame.groupby("biscuit_id", sort=False)
+        first_rows = grouped.head(1).set_index("biscuit_id")
+        last_rows = grouped.tail(1).set_index("biscuit_id")
+        best_indices = grouped["goal_quality"].idxmax()
+        best_rows = frame.loc[best_indices].set_index("biscuit_id")
+
+        for biscuit_id in first_rows.index:
+            bid = int(biscuit_id)
+            first = first_rows.loc[biscuit_id]
+            last = last_rows.loc[biscuit_id]
+            best = best_rows.loc[biscuit_id]
+            local_ok = True
+            if kind == "fixed":
+                local_ok = bool(chunk_integrity.loc[biscuit_id])
+
+            current = states.get(bid)
+            if current is None:
+                current = {
+                    "biscuit_id": bid,
+                    "matched_at_switch": int(last["matched_at_switch"]),
+                    "goal_achieved": float(last["goal_achieved"]),
+                    "terminal_reason": int(last["terminal_reason"]),
+                    "bg_spent": float(last["bg_spent"]),
+                    "bl_spent": float(last["bl_spent"]),
+                    "progress": float(last["progress"]),
+                    "last_step": float(last["decision_step"]),
+                    "best_relative_goal_quality": float(best["goal_quality"]),
+                    "score_at_best_quality": float(best["biscuit_score"]),
+                    "best_quality_step": float(best["decision_step"]),
+                    "fixed_slot_integrity": local_ok,
+                }
+                if kind == "fixed":
+                    current["initial_fixed_slot_mask"] = int(first["fixed_slot_mask"])
+                    for slot in range(4):
+                        current[f"initial_opt{slot}"] = int(first[f"slot{slot}_opt_idx"])
+                        current[f"initial_value{slot}"] = float(first[f"slot{slot}_value"])
+                states[bid] = current
+                continue
+
+            if kind == "fixed":
+                initial_mask = current["initial_fixed_slot_mask"]
+                chunk_first_row = chunk_first.loc[biscuit_id]
+                cross_chunk_ok = int(chunk_first_row["fixed_slot_mask"]) == initial_mask
+                for slot in range(4):
+                    if initial_mask & (1 << slot):
+                        cross_chunk_ok &= (
+                            int(chunk_first_row[f"slot{slot}_opt_idx"]) == current[f"initial_opt{slot}"]
+                            and abs(float(chunk_first_row[f"slot{slot}_value"]) - current[f"initial_value{slot}"]) <= 1e-5
+                        )
+                current["fixed_slot_integrity"] = (
+                    current["fixed_slot_integrity"] and local_ok and bool(cross_chunk_ok)
+                )
+
+            if float(last["decision_step"]) > current["last_step"]:
+                current.update({
+                    "matched_at_switch": int(last["matched_at_switch"]),
+                    "goal_achieved": float(last["goal_achieved"]),
+                    "terminal_reason": int(last["terminal_reason"]),
+                    "bg_spent": float(last["bg_spent"]),
+                    "bl_spent": float(last["bl_spent"]),
+                    "progress": float(last["progress"]),
+                    "last_step": float(last["decision_step"]),
+                })
+            if float(best["goal_quality"]) > current["best_relative_goal_quality"]:
+                current.update({
+                    "best_relative_goal_quality": float(best["goal_quality"]),
+                    "score_at_best_quality": float(best["biscuit_score"]),
+                    "best_quality_step": float(best["decision_step"]),
+                })
+
+        print(
+            f"    chunk {chunk_number}: rows={len(frame):,}, "
+            f"episodes_seen={len(states):,}",
+            flush=True,
+        )
+        del frame, grouped, first_rows, last_rows, best_rows
+        gc.collect()
+
+    if not states:
+        return pd.DataFrame()
+    episodes = pd.DataFrame.from_records(states.values())
+    episodes["source"] = source
+    episodes["relative_goal_q"] = (
+        np.power(2.0 * episodes["best_relative_goal_quality"].clip(0.0, 1.0), 3.0)
+        + (episodes["score_at_best_quality"] / 200.0) * 0.1
+    )
+    episodes["trajectory_complete"] = episodes["terminal_reason"].isin([1, 2])
+    episodes["transition_observed"] = episodes["matched_at_switch"].ge(0)
+    episodes = episodes.loc[episodes["transition_observed"]].copy()
+    print(
+        f"  {path.name}: observed transitions={len(episodes):,}; "
+        f"no-transition excluded={len(states) - len(episodes):,}",
+        flush=True,
+    )
+    return episodes
 
 
 def bootstrap_mean(values: np.ndarray, n_boot: int, rng: np.random.Generator):
     x = np.asarray(values, dtype=float)
     x = x[np.isfinite(x)]
-    if not len(x):
+    if not len(x) or len(x) == 1 or n_boot <= 0:
         return np.nan, np.nan
-    if len(x) == 1 or n_boot <= 0:
-        return np.nan, np.nan
-    # Bounded batches keep memory predictable for large tiers.
+    mean = float(x.mean())
+    if len(x) > BOOT_MAX_N:
+        # The same large-sample normal approximation used by the prior Q1 analysis.
+        half = 1.959963984540054 * float(x.std(ddof=1)) / np.sqrt(len(x))
+        return mean - half, mean + half
     means = []
     remaining = n_boot
     while remaining:
-        batch = min(100, remaining)
-        idx = rng.integers(0, len(x), size=(batch, len(x)))
-        means.append(x[idx].mean(axis=1))
+        batch = min(BOOT_BATCH, remaining)
+        indices = rng.integers(0, len(x), size=(batch, len(x)))
+        means.append(x[indices].mean(axis=1))
         remaining -= batch
-    lo, hi = np.quantile(np.concatenate(means), [0.025, 0.975])
-    return float(lo), float(hi)
+    low, high = np.quantile(np.concatenate(means), [0.025, 0.975])
+    return float(low), float(high)
 
 
-def aggregate(frame: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
-    keys = ["source", "resource_tier", "goal_id", "biscuit_id"]
-    frame = frame.sort_values(keys + ["decision_step"], kind="stable").copy()
-    grouped = frame.groupby(keys, sort=False)
-    frame["best_quality"] = grouped["goal_quality"].cummax()
-    # Select the actual observed state with maximum relative goal quality.
-    best_idx = frame.groupby(keys, sort=False)["goal_quality"].idxmax()
-    best = frame.loc[best_idx].copy()
-    last = frame.groupby(keys, sort=False).tail(1).copy()
-    integrity_all = (
-        frame.groupby(keys, sort=False)["fixed_slot_integrity"]
-        .all().rename("fixed_slot_integrity_all").reset_index()
-    )
-    keep = [
-        "matched_at_switch", "goal_achieved", "terminal_reason",
-        "bg_spent", "bl_spent", "progress", "fixed_slot_integrity",
-    ]
-    episodes = last[keys + keep].merge(
-        best[keys + ["goal_quality", "biscuit_score", "decision_step"]],
-        on=keys, suffixes=("_last", "_best"), validate="one_to_one",
-    ).merge(integrity_all, on=keys, validate="one_to_one")
-    episodes = episodes.rename(columns={
-        "goal_quality": "best_relative_goal_quality",
-        "biscuit_score": "score_at_best_quality",
-        "decision_step": "best_quality_step",
-        "goal_achieved": "goal_achieved_last",
-        "terminal_reason": "terminal_reason_last",
-        "bg_spent": "bg_spent_last",
-        "bl_spent": "bl_spent_last",
-        "progress": "engine_progress_last",
-        "fixed_slot_integrity": "fixed_slot_integrity_last",
-    })
-    episodes["relative_goal_q"] = (
-        np.power(2.0 * episodes["best_relative_goal_quality"].clip(0, 1), 3.0)
-        + (episodes["score_at_best_quality"] / 200.0) * 0.1
-    )
-    episodes["transition_observed"] = episodes["matched_at_switch"].ge(1)
-    episodes = episodes.loc[episodes["transition_observed"]].copy()
-    episodes["trajectory_complete"] = episodes["terminal_reason_last"].isin([1, 2])
-    episodes["goal_achieved_last"] = pd.to_numeric(
-        episodes["goal_achieved_last"], errors="coerce"
-    )
+def summarize(episodes: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
+    if episodes.empty:
+        return pd.DataFrame()
+    # Deliberately no goal_achieved or trajectory_complete filter here.
+    observed = episodes.loc[episodes["matched_at_switch"].ge(0)].copy()
     rng = np.random.default_rng(seed)
     rows = []
-    for (source, tier, goal, matched), part in episodes.groupby(
-        ["source", "resource_tier", "goal_id", "matched_at_switch"], sort=True
-    ):
-        q = part["relative_goal_q"].to_numpy(float)
-        quality = part["best_relative_goal_quality"].to_numpy(float)
-        qlo, qhi = bootstrap_mean(q, n_boot, rng)
-        glo, ghi = bootstrap_mean(quality, n_boot, rng)
+    group_columns = ["source", "resource_tier", "goal_id", "matched_at_switch"]
+    for (source, tier, goal, matched), part in observed.groupby(group_columns, sort=True):
+        quality = part["best_relative_goal_quality"].to_numpy(dtype=float)
+        q_values = part["relative_goal_q"].to_numpy(dtype=float)
+        q_low, q_high = bootstrap_mean(q_values, n_boot, rng)
+        quality_low, quality_high = bootstrap_mean(quality, n_boot, rng)
         rows.append({
-            "source": source, "resource_tier": int(tier), "goal_id": int(goal),
-            "matched_at_switch": int(matched), "comparison_group": str(source),
+            "analysis_schema_version": 1,
+            "source": str(source),
+            "resource_tier": int(tier),
+            "goal_id": int(goal),
+            "matched_at_switch": int(matched),
             "biscuit_count": int(len(part)),
-            "goal_achieved_count_diagnostic": int(part["goal_achieved_last"].fillna(0).sum()),
+            "goal_achieved_count_diagnostic": int(part["goal_achieved"].fillna(0).sum()),
             "completed_count_diagnostic": int(part["trajectory_complete"].sum()),
             "fixed_slot_integrity_violations_diagnostic": int(
-                (~part["fixed_slot_integrity_all"].astype(bool)).sum()
+                (~part["fixed_slot_integrity"].astype(bool)).sum()
             ),
             "best_relative_goal_quality_mean": float(np.nanmean(quality)),
-            "best_relative_goal_quality_ci95_low": glo,
-            "best_relative_goal_quality_ci95_high": ghi,
-            "relative_goal_q_mean": float(np.nanmean(q)),
-            "relative_goal_q_ci95_low": qlo,
-            "relative_goal_q_ci95_high": qhi,
-            "bg_spent_mean": float(part["bg_spent_last"].mean()),
-            "bl_spent_mean": float(part["bl_spent_last"].mean()),
+            "best_relative_goal_quality_ci95_low": quality_low,
+            "best_relative_goal_quality_ci95_high": quality_high,
+            "relative_goal_q_mean": float(np.nanmean(q_values)),
+            "relative_goal_q_ci95_low": q_low,
+            "relative_goal_q_ci95_high": q_high,
+            "bg_spent_mean": float(part["bg_spent"].mean()),
+            "bl_spent_mean": float(part["bl_spent"].mean()),
         })
         print(
-            f"{source} tier={tier} goal={goal} switch={matched}: "
-            f"n={len(part):,}, relative_quality={np.mean(quality):.4f}, "
-            f"recalculated_Q={np.mean(q):.4f}",
+            f"{source} tier={tier} goal={goal} switch_matched={matched}: "
+            f"n={len(part):,}, quality={np.mean(quality):.4f}, "
+            f"relative_Q={np.mean(q_values):.4f}, "
+            f"completed={int(part['trajectory_complete'].sum()):,}",
             flush=True,
         )
     return pd.DataFrame(rows)
 
 
-def plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: str,
-                ylabel: str, title: str, out_path: str):
-    sources = ["general", "fixed_1", "fixed_2"]
-    goals = sorted(summary["goal_id"].unique())
-    tiers = sorted(summary["resource_tier"].unique())
+def _plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: str,
+                 ylabel: str, title: str, output_path: Path):
+    sources = ("general", "fixed_1")
     fig, axes = plt.subplots(2, 5, figsize=(17, 7), squeeze=False, constrained_layout=True)
-    markers = {"general": "o", "fixed_1": "s", "fixed_2": "^"}
-    for i, goal in enumerate(range(10)):
-        ax = axes.flat[i]
-        subset_goal = summary[summary.goal_id == goal]
+    markers = {"general": "o", "fixed_1": "s"}
+    tiers = sorted(summary["resource_tier"].unique())
+    for goal in range(10):
+        ax = axes.flat[goal]
+        goal_rows = summary.loc[summary["goal_id"] == goal]
         for source in sources:
             for tier in tiers:
-                p = subset_goal[(subset_goal.source == source) &
-                                (subset_goal.resource_tier == tier)].sort_values("matched_at_switch")
-                if p.empty:
+                part = goal_rows.loc[
+                    (goal_rows["source"] == source) &
+                    (goal_rows["resource_tier"] == tier)
+                ].sort_values("matched_at_switch")
+                if part.empty:
                     continue
-                x = p["matched_at_switch"].to_numpy(float)
-                y = p[mean_col].to_numpy(float)
-                lo = p[low_col].to_numpy(float)
-                hi = p[high_col].to_numpy(float)
-                yerr = np.vstack([np.maximum(0, y-lo), np.maximum(0, hi-y)])
-                ax.errorbar(x, y, yerr=yerr, marker=markers[source],
-                            linestyle="-", linewidth=0.9, markersize=3,
-                            label=f"{source} T{tier}")
+                x = part["matched_at_switch"].to_numpy(float)
+                y = part[mean_col].to_numpy(float)
+                low = part[low_col].to_numpy(float)
+                high = part[high_col].to_numpy(float)
+                yerr = np.vstack([np.maximum(0.0, y - low), np.maximum(0.0, high - y)])
+                ax.errorbar(
+                    x, y, yerr=yerr, marker=markers[source], linestyle="-",
+                    linewidth=0.9, markersize=3, label=f"{source} T{tier}",
+                )
         ax.set_title(f"Goal {goal}")
-        ax.set_xlabel("Matched slots at light-dough transition")
+        ax.set_xlabel("Matched slots at observed transition")
         ax.set_ylabel(ylabel)
-        ax.set_xticks([1, 2, 3, 4])
-        ax.set_xlim(0.8, 4.2)
+        ax.set_xticks([0, 1, 2, 3, 4])
+        ax.set_xlim(-0.2, 4.2)
         if mean_col == "best_relative_goal_quality_mean":
             ax.set_ylim(0, 1.02)
         ax.grid(alpha=0.25)
     handles, labels = [], []
     for ax in axes.flat:
-        h, lab = ax.get_legend_handles_labels()
-        for handle, label in zip(h, lab):
+        current_handles, current_labels = ax.get_legend_handles_labels()
+        for handle, label in zip(current_handles, current_labels):
             if label not in labels:
                 handles.append(handle)
                 labels.append(label)
     if handles:
-        fig.legend(handles, labels, loc="outside lower center", ncol=6, fontsize=7)
+        fig.legend(handles, labels, loc="lower center", ncol=6, fontsize=7,
+                   bbox_to_anchor=(0.5, -0.025))
     fig.suptitle(title, fontsize=14, fontweight="bold")
-    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    fig.savefig(output_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
-    print(f"Saved plot: {out_path}")
+    print(f"Saved plot: {output_path}", flush=True)
+
+
+def plot_summary(summary_path: str | Path):
+    path = Path(summary_path)
+    summary = pd.read_csv(path)
+    output_dir = path.parent
+    _plot_metric(
+        summary, "best_relative_goal_quality_mean",
+        "best_relative_goal_quality_ci95_low", "best_relative_goal_quality_ci95_high",
+        "Relative goal quality (0–1)", "Q1 — Best observed relative goal quality",
+        output_dir / "q1_relative_goal_quality.png",
+    )
+    _plot_metric(
+        summary, "relative_goal_q_mean", "relative_goal_q_ci95_low",
+        "relative_goal_q_ci95_high", "Recalculated relative-goal Q proxy",
+        "Q1 — Recalculated Q from relative goal quality",
+        output_dir / "q1_recalculated_q.png",
+    )
+
+
+def _local_files(directory: str, pattern: str) -> list[Path]:
+    return sorted(Path(directory).glob(pattern))
+
+
+def run_local(args) -> pd.DataFrame:
+    specs = [
+        (args.general_dir, "biscuit_tier_*_goal_*_merged.csv", "general"),
+        (args.fixed1_dir, "fixed_1_tier_*_goal_*.csv", "fixed_1"),
+    ]
+    pieces = []
+    for directory, pattern, source in specs:
+        paths = _local_files(directory, pattern)
+        print(f"{source}: {len(paths)} input CSV(s)", flush=True)
+        for index, path in enumerate(paths, 1):
+            print(f"  [{index}/{len(paths)}] processing {path}", flush=True)
+            part = process_file_streaming(path, source)
+            if not part.empty:
+                pieces.append(part)
+            del part
+            gc.collect()
+    if not pieces:
+        return pd.DataFrame()
+    return pd.concat(pieces, ignore_index=True)
+
+
+def run_huggingface(args) -> pd.DataFrame:
+    from huggingface_hub import HfApi, hf_hub_download
+
+    token = os.environ.get("HF_TOKEN")
+    api = HfApi(token=token)
+    all_files = api.list_repo_files(args.repo_id, repo_type="dataset")
+    tier = int(args.tier)
+    patterns = [
+        ("merged_v3/general/biscuit_tier_*_goal_*_merged.csv", "general"),
+        ("merged_v3/fixed/fixed_1_tier_*_goal_*.csv", "fixed_1"),
+    ]
+    matches = []
+    for pattern, source in patterns:
+        for filename in sorted(all_files):
+            if fnmatch.fnmatch(filename, pattern.replace("*", "*").replace("_tier_*_", f"_tier_{tier}_")):
+                matches.append((filename, source))
+    if not matches:
+        raise FileNotFoundError(
+            f"merged_v3 general/fixed_1 CSVs not found for tier {tier} in {args.repo_id}"
+        )
+
+    # Resolve remote file sizes before downloading, so a file too large for the
+    # runner is rejected before consuming the remaining disk.
+    info_by_path = {}
+    try:
+        infos = api.get_paths_info(
+            args.repo_id, paths=[filename for filename, _ in matches], repo_type="dataset"
+        )
+        for info in infos:
+            info_by_path[getattr(info, "path", "")] = int(getattr(info, "size", 0) or 0)
+    except Exception as exc:
+        print(f"WARNING: could not read remote file sizes for preflight: {exc}", flush=True)
+
+    pieces = []
+    reserve_bytes = int(args.disk_reserve_gb * (1024 ** 3))
+    stage_root = Path(args.staging_dir)
+    stage_root.mkdir(parents=True, exist_ok=True)
+    for index, (filename, source) in enumerate(matches, 1):
+        size = info_by_path.get(filename, 0)
+        free = shutil.disk_usage(stage_root).free
+        required = reserve_bytes + int(size * args.disk_safety_factor)
+        print(
+            f"[{index}/{len(matches)}] {filename} "
+            f"(remote={size / (1024**3):.2f} GiB, free={free / (1024**3):.2f} GiB, "
+            f"required≈{required / (1024**3):.2f} GiB)",
+            flush=True,
+        )
+        if size and free < required:
+            raise OSError(
+                f"Insufficient disk before download: {filename} needs about "
+                f"{required / (1024**3):.2f} GiB including reserve; "
+                f"only {free / (1024**3):.2f} GiB free."
+            )
+        if not size and free < reserve_bytes:
+            raise OSError(
+                f"Disk reserve reached before downloading {filename}: "
+                f"{free / (1024**3):.2f} GiB free."
+            )
+
+        # Use a dedicated local_dir, not the global HF blob cache followed by
+        # copy2(). Remove the entire staging directory after each file.
+        one_file_dir = stage_root / f"file_{index:03d}"
+        if one_file_dir.exists():
+            shutil.rmtree(one_file_dir)
+        one_file_dir.mkdir(parents=True)
+        local_path = None
+        try:
+            local_path = Path(hf_hub_download(
+                repo_id=args.repo_id,
+                repo_type="dataset",
+                filename=filename,
+                token=token,
+                local_dir=str(one_file_dir),
+            ))
+            part = process_file_streaming(local_path, source)
+            if not part.empty:
+                pieces.append(part)
+            del part
+        finally:
+            if one_file_dir.exists():
+                shutil.rmtree(one_file_dir, ignore_errors=True)
+            gc.collect()
+            remaining = shutil.disk_usage(stage_root).free
+            print(
+                f"  cleaned staging; free disk={remaining / (1024**3):.2f} GiB",
+                flush=True,
+            )
+
+    if not pieces:
+        return pd.DataFrame()
+    return pd.concat(pieces, ignore_index=True)
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--repo-id", default=None, help="Hugging Face dataset repository")
+    parser.add_argument("--tier", type=int, choices=range(5))
     parser.add_argument("--general-dir", default="merged")
     parser.add_argument("--fixed1-dir", default="fixed_1")
-    parser.add_argument("--fixed2-dir", default="fixed_2")
+    parser.add_argument("--staging-dir", default="raw_staging")
+    parser.add_argument("--disk-reserve-gb", type=float, default=2.0)
+    parser.add_argument("--disk-safety-factor", type=float, default=1.20)
     parser.add_argument("--output", default="out/q1_transition_quality.csv")
     parser.add_argument("--bootstrap", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--plot-summary", default=None,
-                        help="Plot an already combined summary CSV without loading raw data")
+    parser.add_argument("--plot-summary", default=None)
     args = parser.parse_args()
+
     if args.plot_summary:
-        summary = pd.read_csv(args.plot_summary)
-        out_dir = Path(args.plot_summary).parent
-        plot_metric(summary, "best_relative_goal_quality_mean",
-                    "best_relative_goal_quality_ci95_low",
-                    "best_relative_goal_quality_ci95_high",
-                    "Relative goal quality (0-1)",
-                    "Q1 — Relative goal quality at best observed state",
-                    str(out_dir / "q1_relative_goal_quality.png"))
-        plot_metric(summary, "relative_goal_q_mean", "relative_goal_q_ci95_low",
-                    "relative_goal_q_ci95_high", "Recalculated relative-goal Q proxy",
-                    "Q1 — Recalculated Q from relative goal quality",
-                    str(out_dir / "q1_recalculated_q.png"))
+        plot_summary(args.plot_summary)
         return
-    records = load_records(args.general_dir, args.fixed1_dir, args.fixed2_dir)
-    summary = aggregate(records, args.bootstrap, args.seed)
-    if summary.empty:
-        raise SystemExit("실제 빛도우 전환(matched_at_switch >= 1) 표본이 없습니다.")
+    if args.disk_reserve_gb < 0 or args.disk_safety_factor < 1:
+        parser.error("disk reserve must be non-negative and safety factor >= 1")
+    if args.repo_id:
+        if args.tier is None:
+            parser.error("--tier is required with --repo-id")
+        episodes = run_huggingface(args)
+    else:
+        episodes = run_local(args)
+    if episodes.empty:
+        raise SystemExit("No observed transition samples (matched_at_switch >= 0).")
+
+    summary = summarize(episodes, args.bootstrap, args.seed)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    summary.insert(0, "analysis_schema_version", 1)
-    summary.to_csv(output, index=False, float_format="%.10g", lineterminator="\\n")
-    plot_metric(summary, "best_relative_goal_quality_mean",
-                "best_relative_goal_quality_ci95_low",
-                "best_relative_goal_quality_ci95_high",
-                "Relative goal quality (0-1)",
-                "Q1 — Relative goal quality at best observed state",
-                str(output.parent / "q1_relative_goal_quality.png"))
-    plot_metric(summary, "relative_goal_q_mean", "relative_goal_q_ci95_low",
-                "relative_goal_q_ci95_high", "Recalculated relative-goal Q proxy",
-                "Q1 — Recalculated Q from relative goal quality",
-                str(output.parent / "q1_recalculated_q.png"))
-    print(f"Summary saved: {output}")
-    print("Interpretation: conditional observational comparison, not a randomized causal effect.")
-    
+    summary.to_csv(output, index=False, float_format="%.10g", lineterminator="\n")
+    _plot_metric(
+        summary, "best_relative_goal_quality_mean",
+        "best_relative_goal_quality_ci95_low", "best_relative_goal_quality_ci95_high",
+        "Relative goal quality (0–1)", "Q1 — Best observed relative goal quality",
+        output.parent / "q1_relative_goal_quality.png",
+    )
+    _plot_metric(
+        summary, "relative_goal_q_mean", "relative_goal_q_ci95_low",
+        "relative_goal_q_ci95_high", "Recalculated relative-goal Q proxy",
+        "Q1 — Recalculated Q from relative goal quality",
+        output.parent / "q1_recalculated_q.png",
+    )
+    print(f"Summary saved: {output}", flush=True)
+    print("All observed transitions included regardless of achievement/completion.", flush=True)
+    print("fixed_2 and q1_compare are not loaded.", flush=True)
+    print("Interpretation: conditional observational comparison, not a randomized causal effect.", flush=True)
+
 
 if __name__ == "__main__":
     main()
