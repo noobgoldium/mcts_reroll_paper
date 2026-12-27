@@ -696,8 +696,8 @@ def main():
     parser.add_argument("--fixed1-dir", default="fixed_1")
     parser.add_argument("--fixed2-dir", default="fixed_2")
     parser.add_argument(
-        "--no-fixed2", dest="include_fixed2", action="store_false", default=True,
-        help="Exclude fixed_2 trajectories from the pooled Q1 analysis",
+        "--include-fixed2", choices=("true", "false"), default="true",
+        help="Whether to include fixed_2 trajectories in the pooled Q1 analysis",
     )
     parser.add_argument("--staging-dir", default="raw_staging")
     parser.add_argument("--disk-reserve-gb", type=float, default=2.0)
@@ -709,6 +709,7 @@ def main():
     parser.add_argument("--no-plots", action="store_true",
                         help="Write the summary only; render plots after tier summaries are combined")
     args = parser.parse_args()
+    args.include_fixed2 = args.include_fixed2 == "true"
 
     if args.plot_summary:
         plot_summary(args.plot_summary)
