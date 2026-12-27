@@ -107,7 +107,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: q2-merged-results-${gh(" github.run_number ")}
+          name: q2-merged-results-${{ github.run_number }}
           path: |
             out/${{ inputs.output_prefix }}_go_stop_curve.csv
             out/q2_plot.png
