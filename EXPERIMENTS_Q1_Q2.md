@@ -39,6 +39,10 @@ mcts_reward         = goal_quality_reward + completion_bonus + score_bonus
 
 paired `q1_compare` CSV에는 결정 상태별 `progress`는 없지만 최종 슬롯의 `final_optN/final_valN`이 보존되어 있다. 분석기는 C++의 목표 정의와 옵션 티어 구간을 그대로 적용해 최종 진행도를 다시 계산한다. 따라서 관측 경로 분석과 Q1-A/B paired 분석 모두 기존 파일만으로 부분 점수를 복구할 수 있다.
 
+### Raw CSV 및 Parquet schema v4
+
+저장 경로 이름 `merged_v3/`와 `parquet_v3/`는 기존 자동화와의 호환성을 위해 유지한다. 다만 새 raw CSV는 `goal_quality_progress`가 추가된 schema v4이며, Parquet metadata도 v4를 사용한다. MLP 및 슬롯 정책 로더는 Parquet v4를 요구하므로 기존 v3 Parquet 파일은 새 raw CSV를 전처리해 다시 만들어야 한다.
+
 ### MCTS 경로 완료 여부
 
 - `terminal_reason=0`: 일반 결정 상태, `1`: 자발적 종료, `2`: 더 진행할 합법 행동 없음, `3`: 미확장 탐색 가지, 합법 continuation 미방문 상태에서의 STOP, 또는 추출 깊이 제한으로 인한 검열(censored) 경로다.
@@ -123,7 +127,7 @@ t_n              = sqrt(n_remaining) / (sqrt(n_remaining) + 1)
 
 ### 실행
 
-새 86열 엔진으로 생성한 `biscuit_tier_*.csv` 파일을 한 디렉터리에 모은다. 이전 50열 CSV와 섞지 않는다.
+새 87열 엔진으로 생성한 `biscuit_tier_*.csv` 파일을 한 디렉터리에 모은다. 이전 50열 CSV와 섞지 않는다.
 
 ```bash
 python q2_regression.py \

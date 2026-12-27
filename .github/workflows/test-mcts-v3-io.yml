@@ -80,6 +80,7 @@ jobs:
           PY
       - name: Compile both C++ engines and reward regression tests
         run: |
+          mkdir -p out
           g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_engine.cpp -o mcts_engine
           g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
           g++-14 -O2 -std=c++26 -pthread tests/test_mcts_reward.cpp -o out/test_mcts_reward

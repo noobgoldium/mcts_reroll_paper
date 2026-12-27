@@ -214,6 +214,26 @@ def test_q1_reward_v2_awards_fractional_credit_below_required_tier(tmp_path):
     assert int(result.loc[0, "reward_version"]) == 2
     assert result.loc[0, "mcts_reward"] == pytest.approx(4.06)
 
+
+def test_q1_rejects_mixed_reward_versions_within_source_tier_goal():
+    rows = [
+        {
+            "source": "general", "resource_tier": 0, "goal_id": 0,
+            "biscuit_id": bid, "matched_at_switch": 1, "goal_achieved": 0,
+            "goal_progress": 0.0, "goal_quality_progress": quality,
+            "mcts_reward": reward, "reward_version": version,
+            "trajectory_complete": True, "underexplored_stop": False,
+            "fixed_slot_integrity": True, "bg_spent": 1.0, "bl_spent": 1.0,
+            "biscuit_score": 0.0, "best_goal_progress": 0.0,
+        }
+        for bid, version, quality, reward in (
+            (1, 1, np.nan, 0.1),
+            (2, 2, 0.2, 1.6),
+        )
+    ]
+    with pytest.raises(ValueError, match="mixed MCTS reward versions"):
+        analyze(pd.DataFrame(rows), n_boot=0, seed=42)
+
 def test_q1_analysis_excludes_censored_search_paths(tmp_path):
     import csv
 
