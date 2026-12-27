@@ -456,6 +456,116 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
     print(f"Q2 그래프 저장: {out_path}")
 
 
+
+def plot_q2_goal_quality(df: pd.DataFrame, out_path: str) -> None:
+    """Plot whole-biscuit continuous goal quality at observed Q2 match events."""
+    required = {
+        "mean_goal_quality_progress", "goal_quality_ci95_low",
+        "goal_quality_ci95_high", "meets_min_episodes",
+        "source", "resource_tier", "goal_id",
+    }
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Q2 goal-quality summary missing columns: {sorted(missing)}")
+
+    x_key = "n_light_remaining" if "n_light_remaining" in df.columns else "x_light_spent"
+    if x_key not in df.columns:
+        raise ValueError("Q2 summary needs n_light_remaining or x_light_spent")
+
+    goals = sorted(df["goal_id"].unique())
+    tiers = sorted(df["resource_tier"].unique())
+    sources = sorted(df["source"].astype(str).unique())
+    ncols = 5
+    nrows = max(1, (len(goals) + ncols - 1) // ncols)
+    fig, axes = plt.subplots(
+        nrows, ncols, figsize=(14, 5 * nrows),
+        sharey=False, squeeze=False, constrained_layout=True,
+    )
+    x_label = (
+        "Remaining light-dough count n" if x_key == "n_light_remaining"
+        else "Light-dough rerolls spent x"
+    )
+    fig.suptitle(
+        "Q2 — Whole-biscuit continuous goal quality\n"
+        "(at observed light-dough slot-match events)",
+        fontsize=13, fontweight="bold", color=TEXT_PRI,
+    )
+
+    for idx, goal in enumerate(goals):
+        row, col = divmod(idx, ncols)
+        ax = axes[row][col]
+        goal_part = df[df["goal_id"] == goal]
+        for source in sources:
+            marker = SOURCE_MARKERS.get(source, "X")
+            for tier in tiers:
+                part = goal_part[
+                    (goal_part["source"].astype(str) == source)
+                    & (goal_part["resource_tier"] == tier)
+                ].sort_values(x_key)
+                if part.empty:
+                    continue
+                color = TIER_COLORS.get(int(tier), "#777777")
+                for sufficient in (True, False):
+                    points = part[part["meets_min_episodes"] == sufficient]
+                    if points.empty:
+                        continue
+                    mean = points["mean_goal_quality_progress"].to_numpy(dtype=float)
+                    low = points["goal_quality_ci95_low"].to_numpy(dtype=float)
+                    high = points["goal_quality_ci95_high"].to_numpy(dtype=float)
+                    lower = np.where(np.isfinite(low), np.maximum(0.0, mean - low), 0.0)
+                    upper = np.where(np.isfinite(high), np.maximum(0.0, high - mean), 0.0)
+                    ax.errorbar(
+                        points[x_key].to_numpy(dtype=float), mean,
+                        yerr=np.vstack([lower, upper]),
+                        fmt=marker, linestyle="none", color=color,
+                        markerfacecolor=color if sufficient else "none",
+                        markeredgecolor=color, markersize=4, capsize=2,
+                        elinewidth=0.8,
+                    )
+        ax.set_title(f"Goal {goal}", fontweight="bold")
+        ax.set_xlabel(x_label)
+        ax.set_ylabel("Whole-biscuit goal quality")
+        ax.set_ylim(0, 1.02)
+        ax.set_xlim(left=0)
+
+    for idx in range(len(goals), nrows * ncols):
+        row, col = divmod(idx, ncols)
+        axes[row][col].set_visible(False)
+
+    tier_handles = [
+        mpatches.Patch(color=TIER_COLORS.get(int(t), "#777777"), label=f"Tier {t}")
+        for t in tiers
+    ]
+    source_handles = [
+        plt.Line2D(
+            [0], [0], marker=SOURCE_MARKERS.get(source, "X"), linestyle="none",
+            color=TEXT_PRI, markerfacecolor="white", markeredgecolor=TEXT_PRI,
+            markersize=5, label=f"Source: {source}",
+        )
+        for source in sources
+    ]
+    sample_handles = [
+        plt.Line2D([0], [0], marker="o", linestyle="none", color=TEXT_PRI,
+                   markerfacecolor=TEXT_PRI, markersize=4, label="Meets minimum episodes"),
+        plt.Line2D([0], [0], marker="o", linestyle="none", color=TEXT_PRI,
+                   markerfacecolor="none", markersize=4, label="Insufficient episodes"),
+    ]
+    fig.legend(
+        handles=tier_handles + source_handles + sample_handles,
+        loc="lower center", ncol=min(6, len(tier_handles + source_handles + sample_handles)),
+        frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.035),
+    )
+    fig.text(
+        0.5, -0.085,
+        "Mean whole-biscuit target quality across independent episodes; "
+        "error bars are episode-bootstrap 95% CI. Color=tier, shape=source.",
+        ha="center", fontsize=7.2, color=TEXT_SEC,
+    )
+    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Q2 목표 품질 그래프 저장: {out_path}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--q1", help="Q1 summary CSV path")
