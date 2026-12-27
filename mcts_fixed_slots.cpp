@@ -1275,7 +1275,7 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                     fixed_masks[static_cast<size_t>(local_index)], cfg.allow_general);
                 tree.run(cfg.n_sim);
 
-                auto recs = tree.extract_records(200);
+                auto recs = tree.extract_records(cfg.n_sim + 1);
                 if (!recs.empty()) {
                     for (auto& r : recs) {
                         r.goal_id = cfg.goal_id;
