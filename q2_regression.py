@@ -41,6 +41,7 @@ CSV_CHUNK_SIZE = 250_000
 RESOURCE_RATIO_BIN_WIDTH = 0.05
 RESOURCE_RATIO_BIN_COUNT = 20
 BOOTSTRAP_MAX_ELEMENTS = 500_000
+Q2_REWARD_MAX = 8.1  # upper bound of compute_reward(): 2^3 + 0.1
 IDENTITY = ["resource_tier", "goal_id", "biscuit_id", "rng_seed"]
 PARTIAL_COLUMNS = [
     "source", "resource_tier", "goal_id", "episode_id", "ratio_bin",
@@ -464,6 +465,9 @@ def summarize_curve(
         episodes = int(part["episode_id"].nunique())
         mean_go = float(np.mean(q_go))
         mean_stop = float(np.mean(q_stop))
+        ratio_value = float(ratio)
+        ratio_root = np.sqrt(max(ratio_value, 0.0))
+        feynman_at_ratio = ratio_root / (ratio_root + 1.0)
         output.append({
             "resource_tier": int(tier),
             "goal_id": int(goal),
@@ -482,6 +486,16 @@ def summarize_curve(
             "mean_q_margin": mean_go - mean_stop,
             "q_margin_ci95_low": margin_low,
             "q_margin_ci95_high": margin_high,
+            "mean_q_go_normalized": mean_go / Q2_REWARD_MAX,
+            "q_go_normalized_ci95_low": go_low / Q2_REWARD_MAX,
+            "q_go_normalized_ci95_high": go_high / Q2_REWARD_MAX,
+            "mean_q_stop_normalized": mean_stop / Q2_REWARD_MAX,
+            "q_stop_normalized_ci95_low": stop_low / Q2_REWARD_MAX,
+            "q_stop_normalized_ci95_high": stop_high / Q2_REWARD_MAX,
+            "mean_q_margin_normalized": (mean_go - mean_stop) / Q2_REWARD_MAX,
+            "q_margin_normalized_ci95_low": margin_low / Q2_REWARD_MAX,
+            "q_margin_normalized_ci95_high": margin_high / Q2_REWARD_MAX,
+            "mean_feynman_threshold": feynman_at_ratio,
             "meets_min_episodes": episodes >= min_episodes,
         })
     return pd.DataFrame(output)

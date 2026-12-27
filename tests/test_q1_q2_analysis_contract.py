@@ -434,6 +434,10 @@ def test_q2_pools_general_fixed1_fixed2_into_one_curve(tmp_path):
     assert row["mean_q_go"] == pytest.approx(2.15)
     assert row["mean_q_stop"] == pytest.approx(2.308333333333333)
     assert row["mean_q_margin"] == pytest.approx(-0.158333333333333)
+    assert row["mean_q_go_normalized"] == pytest.approx(2.15 / 8.1)
+    assert row["mean_q_stop_normalized"] == pytest.approx(2.308333333333333 / 8.1)
+    expected_feynman = np.sqrt(0.525) / (np.sqrt(0.525) + 1.0)
+    assert row["mean_feynman_threshold"] == pytest.approx(expected_feynman)
     assert bool(row["meets_min_episodes"]) is True
 
     path = tmp_path / "q2_go_stop.csv"
@@ -491,4 +495,17 @@ def test_q2_reader_rejects_resource_ratio_outside_unit_interval(tmp_path):
     path = tmp_path / "q2_bad_ratio.csv"
     write_analysis_csv(summary, path, "q2")
     with pytest.raises(ValueError, match="within \\[0, 1\\]"):
+        read_q2_summary(path)
+
+
+def test_q2_reader_requires_feynman_formula_on_resource_ratio(tmp_path):
+    from q2_regression import summarize_curve
+
+    summary = summarize_curve(
+        _q2_episode_points(), min_episodes=2, n_boot=100, seed=42
+    )
+    summary.loc[0, "mean_feynman_threshold"] = 0.5
+    path = tmp_path / "q2_bad_feynman.csv"
+    write_analysis_csv(summary, path, "q2")
+    with pytest.raises(ValueError, match="Feynman threshold must be"):
         read_q2_summary(path)

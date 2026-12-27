@@ -322,16 +322,18 @@ def plot_q1_quality(df: pd.DataFrame, out_path: str) -> None:
 
 
 def plot_q2(df: pd.DataFrame, out_path: str) -> None:
-    """Plot pooled GO and STOP Q-score curves by remaining-resource ratio."""
+    """Plot pooled normalized GO/STOP Q curves and the ratio-based Feynman curve."""
     required = {
         "goal_id", "resource_tier", "remaining_resource_ratio",
-        "mean_q_go", "q_go_ci95_low", "q_go_ci95_high",
-        "mean_q_stop", "q_stop_ci95_low", "q_stop_ci95_high",
-        "episodes", "meets_min_episodes",
+        "mean_q_go_normalized", "q_go_normalized_ci95_low", "q_go_normalized_ci95_high",
+        "mean_q_stop_normalized", "q_stop_normalized_ci95_low", "q_stop_normalized_ci95_high",
+        "mean_feynman_threshold", "episodes", "meets_min_episodes",
     }
     missing = required - set(df.columns)
     if missing:
-        raise ValueError(f"Q2 GO/STOP summary missing columns: {sorted(missing)}")
+        raise ValueError(
+            f"Q2 GO/STOP/Feynman summary missing columns: {sorted(missing)}"
+        )
 
     goals = sorted(df["goal_id"].unique())
     tiers = sorted(df["resource_tier"].unique())
@@ -342,15 +344,26 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
         sharey=False, squeeze=False, constrained_layout=True,
     )
     fig.suptitle(
-        "Q2 — Pooled GO / STOP MCTS Q-score thresholds\n"
-        "(general + fixed_1 + fixed_2; grouped by resource tier and goal)",
+        "Q2 — Pooled GO / STOP Q scores and Feynman baseline\n"
+        "(general + fixed_1 + fixed_2; all scores ratio-normalized)",
         fontsize=13, fontweight="bold", color=TEXT_PRI,
     )
+
+    feynman_x = np.linspace(0.0, 1.0, 201)
+    feynman_root = np.sqrt(feynman_x)
+    feynman_y = feynman_root / (feynman_root + 1.0)
 
     for idx, goal in enumerate(goals):
         row, col = divmod(idx, ncols)
         ax = axes[row][col]
         goal_frame = df[df["goal_id"] == goal]
+
+        # The analytic baseline depends only on the normalized resource ratio,
+        # so it is a single shared curve across tiers and goal specifications.
+        ax.plot(
+            feynman_x, feynman_y, color=FEYNMAN_COLOR, linestyle=":",
+            linewidth=1.7, label="Feynman: sqrt(r)/(sqrt(r)+1)", zorder=2,
+        )
 
         for tier in tiers:
             points = goal_frame[
@@ -363,62 +376,66 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
             enough = points["meets_min_episodes"].to_numpy(dtype=bool)
 
             for metric, label, linestyle, marker in (
-                ("go", "GO: best continue Q", "-", "o"),
-                ("stop", "STOP: stop-action Q", "--", "s"),
+                ("go", "GO: best continue Q / 8.1", "-", "o"),
+                ("stop", "STOP: stop Q / 8.1", "--", "s"),
             ):
-                mean = points[f"mean_q_{metric}"].to_numpy(dtype=float)
-                low = points[f"q_{metric}_ci95_low"].to_numpy(dtype=float)
-                high = points[f"q_{metric}_ci95_high"].to_numpy(dtype=float)
+                mean = points[f"mean_q_{metric}_normalized"].to_numpy(dtype=float)
+                low = points[f"q_{metric}_normalized_ci95_low"].to_numpy(dtype=float)
+                high = points[f"q_{metric}_normalized_ci95_high"].to_numpy(dtype=float)
                 finite_ci = np.isfinite(low) & np.isfinite(high)
                 if finite_ci.any():
                     ax.fill_between(
                         x[finite_ci], low[finite_ci], high[finite_ci],
-                        color=color, alpha=0.10, linewidth=0,
+                        color=color, alpha=0.09, linewidth=0,
                     )
                 ax.plot(
                     x, mean, color=color, linestyle=linestyle,
-                    marker=marker, markersize=3.7, linewidth=1.15,
-                    label=f"Tier {tier} {label}",
+                    marker=marker, markersize=3.5, linewidth=1.15,
+                    label=f"Tier {tier} {label}", zorder=3,
                 )
                 insufficient = ~enough
                 if insufficient.any():
                     ax.scatter(
                         x[insufficient], mean[insufficient],
-                        marker=marker, s=28, facecolors="none",
+                        marker=marker, s=26, facecolors="none",
                         edgecolors=color, linewidths=1.0, zorder=5,
                     )
 
         ax.set_title(f"Goal {goal}", fontweight="bold")
         ax.set_xlabel("Remaining light-dough resource ratio")
-        ax.set_ylabel("MCTS estimated Q score")
+        ax.set_ylabel("Normalized score (GO/STOP Q ÷ 8.1; Feynman 0–1)")
         ax.set_xlim(0.0, 1.0)
         ax.set_xticks(
             np.linspace(0.0, 1.0, 6),
             [f"{int(value * 100)}%" for value in np.linspace(0.0, 1.0, 6)],
         )
-        ax.set_ylim(bottom=0.0)
+        ax.set_ylim(0.0, 1.02)
         ax.grid(alpha=0.18, linewidth=0.6)
 
     for idx in range(len(goals), nrows * ncols):
         row, col = divmod(idx, ncols)
         axes[row][col].set_visible(False)
 
-    tier_handles = [
-        mpatches.Patch(
-            color=TIER_COLORS.get(int(tier), "#777777"),
-            label=f"Resource tier {tier}",
-        )
-        for tier in tiers
-    ]
-    decision_handles = [
+    handles = [
+        plt.Line2D(
+            [0], [0], color=FEYNMAN_COLOR, linestyle=":",
+            linewidth=1.7, label="Feynman baseline: sqrt(r)/(sqrt(r)+1)",
+        ),
         plt.Line2D(
             [0], [0], color=TEXT_PRI, linestyle="-", marker="o",
-            markersize=4, label="GO: best legal continue action",
+            markersize=4, label="GO: best legal continue Q / 8.1",
         ),
         plt.Line2D(
             [0], [0], color=TEXT_PRI, linestyle="--", marker="s",
-            markersize=4, label="STOP: stop action",
+            markersize=4, label="STOP: stop-action Q / 8.1",
         ),
+        *[
+            mpatches.Patch(
+                color=TIER_COLORS.get(int(tier), "#777777"),
+                label=f"Resource tier {tier}",
+            )
+            for tier in tiers
+        ],
         plt.Line2D(
             [0], [0], color=TEXT_PRI, marker="o", linestyle="none",
             markerfacecolor=TEXT_PRI, markersize=4,
@@ -430,7 +447,6 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
             label="Insufficient episode count",
         ),
     ]
-    handles = tier_handles + decision_handles
     fig.legend(
         handles=handles, loc="lower center",
         ncol=min(6, len(handles)), frameon=False,
@@ -438,15 +454,16 @@ def plot_q2(df: pd.DataFrame, out_path: str) -> None:
     )
     fig.text(
         0.5, -0.085,
-        "All three sources are pooled. X uses current light dough / light dough at session entry "
-        "in 5-percentage-point bins. Bands are paired episode-bootstrap 95% CIs; "
-        "episode means are resampled, not individual decision rows. "
-        "GO/STOP curve crossing indicates the estimated decision boundary.",
+        "All three sources are pooled. r=current remaining light dough / session-entry "
+        "remaining light dough. GO and STOP Q values are divided by the theoretical "
+        "compute_reward upper bound 8.1. The Feynman line uses the same normalized "
+        "ratio directly: sqrt(r)/(sqrt(r)+1); no raw resource count enters this curve. "
+        "GO/STOP bands are paired episode-bootstrap 95% CIs.",
         ha="center", fontsize=7.2, color=TEXT_SEC,
     )
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
-    print(f"Q2 GO/STOP 그래프 저장: {out_path}")
+    print(f"Q2 GO/STOP/Feynman 그래프 저장: {out_path}")
 
 
 def plot_q2_goal_quality(df: pd.DataFrame, out_path: str) -> None:

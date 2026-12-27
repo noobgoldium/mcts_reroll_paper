@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 SCHEMA_VERSION = 2
-Q2_SCHEMA_VERSION = 3
+Q2_SCHEMA_VERSION = 4
 Q1_REQUIRED = {
     "goal_id", "resource_tier", "comparison_group", "biscuit_count",
     "success_rate", "success_ci95_low", "success_ci95_high",
@@ -25,7 +25,10 @@ Q2_REQUIRED_COMMON = {
     "mean_q_go", "q_go_ci95_low", "q_go_ci95_high",
     "mean_q_stop", "q_stop_ci95_low", "q_stop_ci95_high",
     "mean_q_margin", "q_margin_ci95_low", "q_margin_ci95_high",
-    "meets_min_episodes",
+    "mean_q_go_normalized", "q_go_normalized_ci95_low", "q_go_normalized_ci95_high",
+    "mean_q_stop_normalized", "q_stop_normalized_ci95_low", "q_stop_normalized_ci95_high",
+    "mean_q_margin_normalized", "q_margin_normalized_ci95_low", "q_margin_normalized_ci95_high",
+    "mean_feynman_threshold", "meets_min_episodes",
 }
 Q2_AXIS_COLUMNS = {"remaining_resource_ratio"}
 Q2_REQUIRED = Q2_REQUIRED_COMMON
@@ -279,7 +282,7 @@ def _parse_bool(series: pd.Series, path: str, column: str) -> pd.Series:
 
 
 def read_q2_summary(path: str | Path) -> pd.DataFrame:
-    """Read and validate a pooled Q2 GO/STOP curve summary."""
+    """Read and validate the pooled Q2 GO/STOP curve and ratio-based Feynman baseline."""
     path = str(path)
     df = pd.read_csv(path)
     if "schema_version" in df.columns:
@@ -301,6 +304,10 @@ def read_q2_summary(path: str | Path) -> pd.DataFrame:
         "mean_q_go", "q_go_ci95_low", "q_go_ci95_high",
         "mean_q_stop", "q_stop_ci95_low", "q_stop_ci95_high",
         "mean_q_margin", "q_margin_ci95_low", "q_margin_ci95_high",
+        "mean_q_go_normalized", "q_go_normalized_ci95_low", "q_go_normalized_ci95_high",
+        "mean_q_stop_normalized", "q_stop_normalized_ci95_low", "q_stop_normalized_ci95_high",
+        "mean_q_margin_normalized", "q_margin_normalized_ci95_low", "q_margin_normalized_ci95_high",
+        "mean_feynman_threshold",
     ]
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
@@ -315,9 +322,7 @@ def read_q2_summary(path: str | Path) -> pd.DataFrame:
     if not np.isfinite(ratio).all() or ((ratio < 0.0) | (ratio > 1.0)).any():
         raise ValueError(f"{path}: {axis} must be finite and within [0, 1]")
 
-    if df[[
-        "mean_q_go", "mean_q_stop", "mean_q_margin"
-    ]].isna().any().any():
+    if df[["mean_q_go", "mean_q_stop", "mean_q_margin"]].isna().any().any():
         raise ValueError(f"{path}: mean GO/STOP Q values cannot be missing")
     if (df["decisions"] < df["episodes"]).any():
         raise ValueError(f"{path}: decisions must be >= episodes")
@@ -329,25 +334,65 @@ def read_q2_summary(path: str | Path) -> pd.DataFrame:
             f"{path}: general/fixed_1/fixed_2 episode counts must sum to episodes"
         )
 
-    if (df[["mean_q_go", "mean_q_stop"]] < -1e-8).any().any():
-        raise ValueError(f"{path}: GO and STOP Q scores cannot be negative")
+    # compute_reward() is bounded by 8.1: (2*1)^3 + (200/200)*0.1.
+    q_reward_max = 8.1
+    normalized_pairs = (
+        ("mean_q_go", "mean_q_go_normalized"),
+        ("mean_q_stop", "mean_q_stop_normalized"),
+        ("mean_q_margin", "mean_q_margin_normalized"),
+        ("q_go_ci95_low", "q_go_normalized_ci95_low"),
+        ("q_go_ci95_high", "q_go_normalized_ci95_high"),
+        ("q_stop_ci95_low", "q_stop_normalized_ci95_low"),
+        ("q_stop_ci95_high", "q_stop_normalized_ci95_high"),
+        ("q_margin_ci95_low", "q_margin_normalized_ci95_low"),
+        ("q_margin_ci95_high", "q_margin_normalized_ci95_high"),
+    )
+    for raw_column, normalized_column in normalized_pairs:
+        expected = df[raw_column].to_numpy(dtype=float) / q_reward_max
+        actual = df[normalized_column].to_numpy(dtype=float)
+        if not np.allclose(
+            actual, expected, rtol=1e-7, atol=1e-9, equal_nan=True
+        ):
+            raise ValueError(
+                f"{path}: {normalized_column} must equal {raw_column} / {q_reward_max}"
+            )
+
+    expected_feynman = feynman_threshold(ratio)
+    actual_feynman = df["mean_feynman_threshold"].to_numpy(dtype=float)
     if not np.allclose(
-        df["mean_q_margin"].to_numpy(dtype=float),
-        (df["mean_q_go"] - df["mean_q_stop"]).to_numpy(dtype=float),
-        rtol=1e-7, atol=1e-8,
+        actual_feynman, expected_feynman, rtol=1e-7, atol=1e-9
     ):
-        raise ValueError(f"{path}: mean_q_margin must equal mean_q_go - mean_q_stop")
+        raise ValueError(
+            f"{path}: Feynman threshold must be sqrt(remaining_resource_ratio) / "
+            "(sqrt(remaining_resource_ratio) + 1)"
+        )
+
+    for column in (
+        "mean_q_go_normalized", "q_go_normalized_ci95_low", "q_go_normalized_ci95_high",
+        "mean_q_stop_normalized", "q_stop_normalized_ci95_low", "q_stop_normalized_ci95_high",
+        "mean_feynman_threshold",
+    ):
+        values = df[column].dropna()
+        if ((values < -1e-8) | (values > 1.0 + 1e-8)).any():
+            raise ValueError(f"{path}: {column} must be within [0, 1]")
+
+    if not np.allclose(
+        df["mean_q_margin_normalized"].to_numpy(dtype=float),
+        (
+            df["mean_q_go_normalized"] - df["mean_q_stop_normalized"]
+        ).to_numpy(dtype=float),
+        rtol=1e-7, atol=1e-9,
+    ):
+        raise ValueError(
+            f"{path}: normalized Q margin must equal normalized GO - STOP"
+        )
 
     for metric in ("go", "stop", "margin"):
-        low = df[f"q_{metric}_ci95_low"]
-        high = df[f"q_{metric}_ci95_high"]
+        low = df[f"q_{metric}_normalized_ci95_low"]
+        high = df[f"q_{metric}_normalized_ci95_high"]
         valid = low.notna() & high.notna()
         if (low.loc[valid] > high.loc[valid]).any():
             raise ValueError(f"{path}: Q2 {metric} CI lower bound exceeds upper bound")
-    for column in ("q_go_ci95_low", "q_stop_ci95_low"):
-        values = df[column].dropna()
-        if (values < -1e-8).any():
-            raise ValueError(f"{path}: {column} cannot be negative")
 
     df["meets_min_episodes"] = _parse_bool(
         df["meets_min_episodes"], path, "meets_min_episodes"

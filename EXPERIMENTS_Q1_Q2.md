@@ -159,7 +159,7 @@ CI에서는 Q1의 paired output과 재실행 결정론성, Q1 통계 분석, Q2 
 - 입력 출처는 `general`, `fixed_1`, `fixed_2` 세 그룹을 모두 사용한다. `source`는 곡선 분리 키로 쓰지 않고 통합 표본으로 합산한다. 단, 독립 에피소드 ID에는 출처를 포함해 서로 다른 실험의 동일한 biscuit_id/rng_seed가 잘못 합쳐지지 않도록 한다. 곡선 CSV에는 출처별 episode 수를 함께 남겨 실제 통합 구성을 확인할 수 있다.
 - 분석 대상은 `light_session_active=1`, `terminal_reason=0`인 의사결정 상태 중 STOP과 최선의 GO 행동이 모두 방문되었고, 해당 상태에서 합법적인 모든 빛도우 행동이 방문된 표본이다. 탐색이 덜 된 행동의 Q값을 임계점 계산에 섞지 않는다.
 - X축은 세션 진입 시점의 빛도우 잔여량 대비 현재 잔여량, 즉 `budget_l / bl_remaining_at_switch`이다. 0~1을 5% 폭 구간으로 나누고 구간 중앙값을 표시한다.
-- GO 점수는 `q_continue`(합법적인 계속 행동 중 최고 Q), STOP 점수는 `q_stop`(중단 행동 Q)이다. 두 곡선이 만나는 지점이 추정 판단 경계이며 `mean_q_go - mean_q_stop`의 부호가 어느 쪽 Q가 높은지 나타낸다.
-- Q값은 MCTS가 각 행동 간선에 기록한 평균 rollout reward 추정치다. 선택 확률이나 실제 보장 성공률이 아니며, 열린 루프 탐색에서 관측한 대표 경로의 상태별 추정치라는 해석 범위를 유지한다.
-- 신뢰구간은 episode-cluster paired bootstrap 95% CI다. 먼저 한 episode 안에서 같은 자원비율 구간의 의사결정들을 평균내고, 그 episode 평균을 복원추출한다. GO/STOP/차이에는 같은 bootstrap 재표본을 사용한다. 재표본 행렬은 작은 배치로 나누어 메모리 사용량을 제한한다.
+- GO 점수는 `q_continue`(합법적인 계속 행동 중 최고 Q), STOP 점수는 `q_stop`(중단 행동 Q)이다. GO·STOP Q는 엔진의 `compute_reward()` 이론상 상한 8.1로 나누어 0~1 척도로 표시한다. 원시 Q도 CSV에 함께 보존한다.
+- **파인만 기준선도 실제 잔여 개수 n을 사용하지 않는다.** 동일한 잔여 자원 비율 r에 직접 적용해 `t(r)=sqrt(r)/(sqrt(r)+1)`로 계산한다. 따라서 X축과 y축 모두 0~1 표준화 척도이며, tier나 goal에 관계없이 동일한 이론 기준 곡선이다.
+- 신뢰구간은 episode-cluster paired bootstrap 95% CI다. 먼저 한 episode 안에서 같은 자원비율 구간의 의사결정들을 평균내고, 그 episode 평균을 복원추출한다. GO/STOP/차이에는 같은 bootstrap 재표본을 사용한다. 재표본 행렬은 작은 배치로 나누어 메모리 사용량을 제한한다. 파인만 곡선은 데이터에서 추정하는 값이 아닌 닫힌형식 기준선이므로 bootstrap하지 않는다.
 - 곡선 집계 키는 `goal_id × resource_tier × remaining_resource_ratio`이며 source별 별도 선은 만들지 않는다. 최소 episode 수 미달 지점은 빈 마커로 표시한다.
