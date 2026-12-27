@@ -51,7 +51,7 @@ jobs:
           echo "Analysis modules compile successfully"
           python -m unittest discover -s tests -p "test_q1_transition_quality_analysis.py" -v
 
-      - name: Stream one merged CSV at a time and analyze per tier
+      - name: Download up to 10 merged CSVs in parallel and analyze sequentially per tier
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_HUB_DISABLE_TELEMETRY: "1"
