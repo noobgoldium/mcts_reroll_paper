@@ -4,7 +4,9 @@
 Every biscuit with an observed transition (matched_at_switch >= 0) is included,
 irrespective of goal achievement or trajectory completion. The raw CSV is read
 in chunks and reduced to one compact episode record before the next file is
-downloaded. No fixed_2 or q1_compare input is used.
+downloaded. Episode metrics are immediately accumulated into graph-ready
+group statistics; raw episode frames are discarded. No fixed_2 or q1_compare
+input is used.
 
 relative_goal_q is a post-hoc reward proxy at the last observed state:
     (2 * last_relative_goal_quality)^3 + (score_at_last_observed / 200) * 0.1
@@ -506,7 +508,7 @@ def run_huggingface(args) -> pd.DataFrame:
             "writing an empty tier summary.",
             flush=True,
         )
-        return pd.DataFrame()
+        return pd.DataFrame(columns=SUMMARY_COLUMNS)
 
     # Resolve remote file sizes before deciding between bounded local download
     # and direct remote streaming.
