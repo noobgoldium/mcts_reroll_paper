@@ -51,13 +51,15 @@ def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
 
 
 def analyze_fixed(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
-    incomplete = biscuits.loc[~biscuits["trajectory_complete"]]
+    invalid_fixed = ~biscuits["fixed_slot_integrity"].astype(bool)
+    incomplete = ~biscuits["trajectory_complete"].astype(bool)
     print(
-        f"fixed-slot Q1: completed={len(biscuits) - len(incomplete):,}/"
-        f"observed={len(biscuits):,}, censored={len(incomplete):,}",
+        f"fixed-slot Q1: valid_fixed={int((~invalid_fixed).sum()):,}/observed={len(biscuits):,}, "
+        f"censored={int(incomplete.sum()):,}, "
+        f"fixed_slot_violations={int(invalid_fixed.sum()):,}",
         flush=True,
     )
-    biscuits = biscuits.loc[biscuits["trajectory_complete"]].copy()
+    biscuits = biscuits.loc[~invalid_fixed & ~incomplete].copy()
     if biscuits.empty:
         raise RuntimeError("fixed-slot Q1 has no completed MCTS trajectories")
     rng = np.random.default_rng(seed)

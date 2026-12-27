@@ -51,8 +51,17 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     missing = set(REQUIRED) - set(header)
     if missing:
         raise ValueError(f"{path}: 필수 컬럼 누락 {sorted(missing)}")
-    df = pd.read_csv(path, usecols=REQUIRED)
-    for col in REQUIRED:
+    fixed_columns = (
+        ["fixed_slot_mask"]
+        + [
+            name
+            for slot in range(4)
+            for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
+        ]
+    ) if schema_kind == "fixed" else []
+    read_columns = REQUIRED + fixed_columns
+    df = pd.read_csv(path, usecols=read_columns)
+    for col in read_columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=[
         "biscuit_id", "decision_step", "matched_at_switch", "terminal_reason"
@@ -72,6 +81,35 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
         )
 
     key = ["resource_tier", "goal_id", "biscuit_id"]
+    df = df.sort_values(key + ["decision_step"], kind="stable").copy()
+
+    # The fixed-slot generator records which physical positions were designated
+    # as immutable. Audit old fixed CSVs because the historical general-reroll
+    # implementation did not honor this mask.
+    if schema_kind == "fixed":
+        mask_first = df.groupby(key, sort=False)["fixed_slot_mask"].transform("first")
+        fixed_ok = df["fixed_slot_mask"].eq(mask_first)
+        for slot in range(4):
+            bit_locked = (mask_first.astype("int64") & (1 << slot)).ne(0)
+            initial_opt = df.groupby(key, sort=False)[f"slot{slot}_opt_idx"].transform("first")
+            initial_value = df.groupby(key, sort=False)[f"slot{slot}_value"].transform("first")
+            current_opt = df[f"slot{slot}_opt_idx"]
+            current_value = df[f"slot{slot}_value"]
+            same_slot = current_opt.eq(initial_opt) & np.isclose(
+                current_value.to_numpy(dtype=float),
+                initial_value.to_numpy(dtype=float),
+                rtol=0.0,
+                atol=1e-5,
+            )
+            fixed_ok &= ~bit_locked | same_slot
+        fixed_integrity = (
+            df.assign(__fixed_ok=fixed_ok)
+            .groupby(key, sort=False)["__fixed_ok"].all()
+            .rename("fixed_slot_integrity")
+        )
+    else:
+        fixed_integrity = None
+
     # Preserve the immediately preceding policy decision so old CSVs can be
     # audited for a STOP chosen while a legal continuation remained unvisited.
     df = df.sort_values(key + ["decision_step"], kind="stable").copy()
@@ -91,6 +129,10 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
         .join(best_progress)
         .reset_index()
     )
+    if fixed_integrity is not None:
+        out = out.set_index(key).join(fixed_integrity).reset_index()
+    else:
+        out["fixed_slot_integrity"] = True
 
     # A STOP terminal is valid only when the preceding decision selected STOP,
     # visited STOP itself, and visited every legal continuation at least once.
@@ -134,7 +176,8 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     )
     out = out[key + [
         "matched_at_switch", "goal_achieved", "terminal_reason",
-        "trajectory_complete", "underexplored_stop", "decision_step", "goal_progress",
+        "trajectory_complete", "underexplored_stop", "fixed_slot_integrity",
+        "decision_step", "goal_progress",
         "best_goal_progress", "mcts_reward",
         "bg_spent", "bl_spent", "biscuit_score",
     ]]
@@ -275,6 +318,17 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
         excluded = biscuits.loc[unsupported, "source"].value_counts().to_dict()
         print(f"  Q1 제외 출처(허용: general/fixed_1): {excluded}", flush=True)
     eligible_sources = biscuits.loc[~unsupported].copy()
+    invalid_fixed = (
+        eligible_sources["source"].eq("fixed_1")
+        & ~eligible_sources["fixed_slot_integrity"].astype(bool)
+    )
+    if invalid_fixed.any():
+        print(
+            f"  Q1 제외: fixed_1에서 고정 슬롯이 변경된 biscuit "
+            f"{int(invalid_fixed.sum()):,}건 (기존 fixed generator mask 버그)",
+            flush=True,
+        )
+        eligible_sources = eligible_sources.loc[~invalid_fixed].copy()
 
     for (source, tier, goal), all_group in eligible_sources.groupby(
         ["source", "resource_tier", "goal_id"], sort=True
