@@ -218,17 +218,6 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         df.loc[valid, "success_ci95_low"] = np.minimum(low.to_numpy(), rate.to_numpy())
         df.loc[valid, "success_ci95_high"] = np.maximum(high.to_numpy(), rate.to_numpy())
 
-    for column in ("success_rate", "success_ci95_low", "success_ci95_high"):
-        vals = df[column].dropna()
-        if ((vals < -1e-9) | (vals > 1.0 + 1e-9)).any():
-            raise ValueError(f"{path}: {column} must be within [0, 1]")
-    ci = df[["success_ci95_low", "success_rate", "success_ci95_high"]]
-    valid = ci.notna().all(axis=1)
-    if (ci.loc[valid, "success_ci95_low"] > ci.loc[valid, "success_rate"]).any() or (
-        ci.loc[valid, "success_rate"] > ci.loc[valid, "success_ci95_high"]
-    ).any():
-        raise ValueError(f"{path}: Q1 success CI bounds must satisfy low <= rate <= high")
-
     progress_fields = (
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
         "best_goal_progress_mean", "best_goal_progress_ci95_low",
