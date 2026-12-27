@@ -40,11 +40,10 @@ REQUIRED = [
 def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     """한 CSV(tier x goal)를 biscuit 단위 결과 1행으로 축약한다.
 
-    progress/bg_spent/bl_spent/biscuit_score는 각 결정 시점의 현재 값이므로
-    최대 decision_step 행에서 종료 상태 값을 읽는다. goal_achieved는 경로 중
-    한 번이라도 목표를 달성했는지 보기 위해 비스킷별 max를 별도로 보존하고,
-    best_goal_progress는 경로 전체에서 관측된 최대 progress로 계산한다.
-    행 순서에 의존하지 않도록 decision_step으로 종료 상태를 선택한다.
+    progress/bg_spent/bl_spent/biscuit_score/goal_achieved는 각 결정 시점의
+    현재 값이므로 최대 decision_step 행에서 읽는다. best_goal_progress는 경로
+    전체의 최대 progress다. 마지막 행의 terminal_reason와 직전 STOP 결정의
+    legal_mask/visits를 함께 검사해 실제 완료 경로인지 판정한다.
     """
     header = pd.read_csv(path, nrows=0).columns.tolist()
     validate_mcts_header(header, schema_kind, path)

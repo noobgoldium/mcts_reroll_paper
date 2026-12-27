@@ -23,17 +23,22 @@ progress_weight = (2 * goal_progress)^3
 mcts_reward     = progress_weight + (biscuit_score / 200) * 0.1
 ```
 
-원시 MCTS CSV는 각 결정 상태의 `progress`와 `biscuit_score`를 이미 저장한다. 따라서 기존 merged_v3 데이터도 다시 시뮬레이션하지 않고 비스킷의 마지막 상태를 기준으로 `goal_progress_mean`과 재구성한 `mcts_reward_mean`을 계산할 수 있다. `best_goal_progress_mean`은 경로 중 한 번이라도 도달한 최고 진행도다. 성공률(`goal_achieved`, 0/1)은 경로의 어느 결정 상태에서든 목표를 달성했는지 집계한 비율로 별도 유지하며, 분석 그래프는 성공률과 목표 진행도를 별도 파일로 제공한다.
+원시 MCTS CSV는 각 결정 상태의 `progress`와 `biscuit_score`를 이미 저장한다. 따라서 기존 merged_v3 데이터도 다시 시뮬레이션하지 않고 비스킷의 마지막 상태를 기준으로 `goal_progress_mean`과 재구성한 `mcts_reward_mean`을 계산할 수 있다. `best_goal_progress_mean`은 경로 중 한 번이라도 도달한 최고 진행도다. 성공 여부(`goal_achieved`, 0/1)는 완료 경로의 마지막 상태에서 판정하며, 성공률과 목표 진행도는 별도 그래프로 제공한다.
 
 paired `q1_compare` CSV에는 결정 상태별 `progress`는 없지만 최종 슬롯의 `final_optN/final_valN`이 보존되어 있다. 분석기는 C++의 목표 정의와 옵션 티어 구간을 그대로 적용해 최종 진행도를 다시 계산한다. 따라서 관측 경로 분석과 Q1-A/B paired 분석 모두 기존 파일만으로 부분 점수를 복구할 수 있다.
 
 ### MCTS 경로 완료 여부
 
-- `terminal_reason=0`: 일반 결정 상태, `1`: 자발적 종료, `2`: 더 진행할 합법 행동 없음, `3`: 탐색 트리 미확장 또는 추출 깊이 제한으로 인한 검열(censored) 경로다.
-- Q1 성과 지표는 `terminal_reason=1/2`인 실제 완료 경로만 집계한다. 0/3으로 끝난 경로는 실패로 간주하지 않으며 `observed_biscuit_count`, `incomplete_count`, `completion_rate`로 별도 표시한다.
-- 과거 CSV에서 마지막 행의 `terminal_reason=0`이면 진행도는 마지막 관측 상태일 뿐 최종 성과가 아니다. 이런 표본이 많다면 새 추출 로직으로 다시 생성해야 하며, 기존 CSV만으로 이후 행동을 복원할 수는 없다.
+- `terminal_reason=0`: 일반 결정 상태, `1`: 자발적 종료, `2`: 더 진행할 합법 행동 없음, `3`: 미확장 탐색 가지, 합법 continuation 미방문 상태에서의 STOP, 또는 추출 깊이 제한으로 인한 검열(censored) 경로다.
+- Q1 성과 지표는 `terminal_reason=1/2` 중 완료가 확인된 경로만 집계한다. `terminal_reason=1`은 직전 STOP 결정에서 STOP 자체가 방문되고 모든 합법 continuation도 1회 이상 방문된 경우에만 완료로 인정한다. 과거 CSV도 `legal_mask`와 `visits_*`로 이 조건을 재검사한다.
+- 0/3 경로와 미탐색 대안이 남은 STOP 경로는 실패가 아니라 미완료로 분류하며 `observed_biscuit_count`, `incomplete_count`, `underexplored_stop_count`, `completion_rate`로 별도 표시한다.
+- 과거 CSV에서 마지막 행의 `terminal_reason=0`이면 진행도는 마지막 관측 상태일 뿐 최종 성과가 아니다. 이후 행동을 기존 CSV만으로 복원할 수는 없다.
 
-이 변경은 MCTS의 보상식을 바꾸지 않는다. 기존 CSV의 진행도는 활용하되, 탐색 중간에 잘린 경로를 최종 결과로 오인하지 않도록 한다.
+### fixed_1 고정 슬롯 무결성
+
+과거 `mcts_fixed_slots.cpp`는 `fixed_slot_mask`를 CSV에 기록했지만 일반도우 리롤 시 이를 적용하지 않아 고정 대상으로 지정한 슬롯까지 다시 뽑을 수 있었다. 엔진은 이제 일반도우에서도 mask가 켜진 슬롯을 보존한다. 분석기는 기존 CSV에서 mask가 지정된 슬롯의 옵션/값이 경로 내내 유지됐는지 검사하며, 위반한 `fixed_1` 표본은 Q1에서 제외하고 건수를 출력한다. 따라서 기존 fixed_1 결과 일부 또는 전부가 무효로 판정될 수 있으며, 그런 표본은 수정된 엔진으로 다시 생성해야 한다.
+
+이 변경은 MCTS의 보상식을 바꾸지 않는다. 기존 CSV의 진행도와 행동 방문 기록은 활용하되, 탐색 중간에 잘린 경로와 잘못된 고정 슬롯 표본을 최종 성과로 오인하지 않도록 한다.
 
 ### 직접 실행
 
@@ -140,7 +145,7 @@ CI에서는 Q1의 paired output과 재실행 결정론성, Q1 통계 분석, Q2 
 - 주 관측 분석의 입력 출처는 `general`과 `fixed_1`만 허용한다. `fixed_2`는 Q1에서 제외한다.
 - `matched_at_switch=1` 또는 `2`인 실제 전환 표본만 Q1-A/Q1-B 관측 그룹에 반영한다. `-1`은 무전환으로 제외하며, 3개 이상에서 시작한 표본도 1매칭 대 2매칭 비교 범위 밖이므로 제외 건수만 기록한다.
 - `comparison_group`은 `general_switch_1`, `general_switch_2`, `fixed_1_switch_1`, `fixed_1_switch_2`로 구분한다. 두 출처를 무작정 합산하지 않고 출처별로 비교한다.
-- `success_rate`는 실제 완료 경로의 마지막 상태에서 목표를 달성한 비율이고, `goal_progress_mean`은 완료 경로 마지막 상태의 목표 슬롯 매칭 비율 평균(0~1)이다. `best_goal_progress_mean`은 비스킷 경로에서 관측된 최고 진행도 평균이다. `mcts_reward_mean`은 엔진의 `compute_reward()` 식을 기존 CSV의 `progress`와 `biscuit_score`로 재구성한 값이다.
+- `success_rate`는 실제 완료 경로의 마지막 상태에서 목표를 달성한 비율이고, `goal_progress_mean`은 완료 경로 마지막 상태의 목표 슬롯 매칭 비율 평균(0~1)이다. `underexplored_stop_count`는 STOP을 골랐으나 합법 continuation 중 방문하지 않은 행동이 남았던 경로 수다. fixed_1 mask 위반 표본은 집계 전에 제외한다. `best_goal_progress_mean`은 비스킷 경로에서 관측된 최고 진행도 평균이다. `mcts_reward_mean`은 엔진의 `compute_reward()` 식을 기존 CSV의 `progress`와 `biscuit_score`로 재구성한 값이다.
 - Q1 성공률 그래프와 별도로 `q1_progress_plot.png`를 생성해 부분 목표 달성도를 표시한다. paired Q1 차이 CSV에도 목표 진행도와 재구성 보상 차이의 paired bootstrap CI를 기록한다.
 - 별도 paired `q1_compare` 분석은 동일 초기 비스킷 쌍 중 Q1-A와 Q1-B 양쪽 모두 실제 빛도우 전환이 발생한 쌍만 분석한다. 한쪽이라도 전환하지 않은 쌍은 제외 건수로 보고한다.
 - 그래프의 집계 키는 `goal_id × resource_tier × comparison_group`이다. 같은 키가 두 번 나오면 그래프를 그리지 않고 오류를 낸다.

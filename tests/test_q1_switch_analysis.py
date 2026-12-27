@@ -52,6 +52,20 @@ def test_q1_uses_only_general_fixed1_and_actual_switch_1_or_2():
     }
 
 
+
+def test_q1_excludes_fixed1_cohort_with_broken_fixed_mask():
+    row = _record("fixed_1", 99, 1, 0)
+    row.update({
+        "goal_progress": 0.5,
+        "best_goal_progress": 0.5,
+        "mcts_reward": 1.0,
+        "trajectory_complete": True,
+        "underexplored_stop": False,
+        "fixed_slot_integrity": False,
+    })
+    summary = analyze(pd.DataFrame([row]), n_boot=0, seed=42)
+    assert summary.empty
+
 def test_wilson_success_interval_is_bounded_for_large_rare_event_samples():
     values = np.zeros(25001, dtype=float)
     values[0] = 1.0
