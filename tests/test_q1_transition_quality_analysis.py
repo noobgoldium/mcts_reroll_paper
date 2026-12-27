@@ -105,6 +105,34 @@ class TransitionQualityAnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(row["bl_spent_mean"], 60.0)
 
 
+    def test_general_fixed1_and_fixed2_are_pooled_into_one_group(self):
+        base = {
+            "resource_tier": 2, "goal_id": 4, "matched_at_switch": 2,
+            "goal_achieved": 0, "trajectory_complete": False,
+            "fixed_slot_integrity": True, "bg_spent": 100.0, "bl_spent": 30.0,
+        }
+        def make_frame(source, qualities):
+            return pd.DataFrame([{
+                **base, "source": source,
+                "last_relative_goal_quality": q,
+                "best_relative_goal_quality": min(1.0, q + 0.1),
+                "relative_goal_q": q * 2.0,
+            } for q in qualities])
+
+        accumulator = analysis.TransitionAccumulator()
+        accumulator.update(make_frame("general", [0.2]))
+        accumulator.update(make_frame("fixed_1", [0.5, 0.6]))
+        accumulator.update(make_frame("fixed_2", [0.8]))
+        summary = accumulator.to_frame(n_boot=200, seed=9)
+
+        self.assertEqual(len(summary), 1)
+        row = summary.iloc[0]
+        self.assertEqual(row["source"], "combined")
+        self.assertEqual(int(row["biscuit_count"]), 4)
+        self.assertAlmostEqual(
+            row["last_relative_goal_quality_mean"], (0.2 + 0.5 + 0.6 + 0.8) / 4
+        )
+
     def test_online_mean_releases_bootstrap_values_above_memory_threshold(self):
         online = analysis.OnlineMean()
         online.update(pd.Series(range(10_000)).to_numpy(dtype=float))
