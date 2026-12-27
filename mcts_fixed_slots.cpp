@@ -253,6 +253,7 @@ struct Node {
 
 struct Record {
     int fixed_slot_mask = 0;
+    int fixed_slot_policy_version = 1;
     std::array<int, 5> tier_counts{};
     std::array<int, 12> opt_max_tier{};
     float progress = 0.0f, best_q = 0.0f, q_general = -1.0f, q_light_avg = -1.0f;
@@ -785,7 +786,7 @@ static const std::string CSV_HEADER =
 "best_action,best_q,q_general,q_light_avg,"
 "goal_id,resource_tier,biscuit_id,matched_at_switch,bl_remaining_at_switch,light_session_active,"
 "q_stop,q_continue,biscuit_score,matched_count,goal_achieved,"
-"bg_spent,bl_spent,decision_step,terminal_reason,rng_seed,fixed_slot_mask,"
+"bg_spent,bl_spent,decision_step,terminal_reason,rng_seed,fixed_slot_mask,fixed_slot_policy_version,"
 "state_samples,state_progress_mean,state_matched_mean,state_bg_mean,state_bl_mean,state_score_mean,"
 "state_matched_min,state_matched_max,q_stop_visits,q_continue_visits,q_continue_action,"
 "slot0_opt_idx,slot0_value,slot0_tier,slot0_matched,slot0_match_event,slot0_match_action,slot0_match_x,slot0_match_step,slot0_match_score,"
@@ -1186,7 +1187,8 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                   << "," << r.matched_count << "," << r.goal_achieved
                   << "," << r.bg_spent << "," << r.bl_spent
                   << "," << r.decision_step << "," << r.terminal_reason
-                  << "," << r.rng_seed << "," << r.fixed_slot_mask << "," << r.state_samples
+                  << "," << r.rng_seed << "," << r.fixed_slot_mask
+                  << "," << r.fixed_slot_policy_version << "," << r.state_samples
                   << "," << r.state_progress_mean << "," << r.state_matched_mean
                   << "," << r.state_bg_mean << "," << r.state_bl_mean
                   << "," << r.state_score_mean << "," << r.state_matched_min

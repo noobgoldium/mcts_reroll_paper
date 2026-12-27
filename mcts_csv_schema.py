@@ -28,7 +28,7 @@ DECISION_COLUMNS = [
     "q_stop", "q_continue", "biscuit_score", "matched_count", "goal_achieved",
     "bg_spent", "bl_spent", "decision_step", "terminal_reason", "rng_seed",
 ]
-FIXED_COLUMNS = ["fixed_slot_mask"]
+FIXED_COLUMNS = ["fixed_slot_mask", "fixed_slot_policy_version"]
 STATE_STAT_COLUMNS = [
     "state_samples", "state_progress_mean", "state_matched_mean",
     "state_bg_mean", "state_bl_mean", "state_score_mean",
@@ -155,8 +155,13 @@ def validate_mcts_row(row: dict, kind: str, path: Path, line_no: int) -> None:
             raise ValueError(f"{path}:{line_no}: best_action is not legal")
     if kind == "fixed":
         mask = _int(row, "fixed_slot_mask", path, line_no)
+        version = _int(row, "fixed_slot_policy_version", path, line_no)
         if not 0 <= mask < 16:
             raise ValueError(f"{path}:{line_no}: fixed_slot_mask outside 0..15")
+        if version != 1:
+            raise ValueError(
+                f"{path}:{line_no}: unsupported fixed_slot_policy_version={version}; expected 1"
+            )
 
 
 def validate_q1_compare_row(row: dict, path: Path, line_no: int) -> None:

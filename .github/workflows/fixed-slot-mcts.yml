@@ -116,18 +116,37 @@ jobs:
         run: |
           ./mcts_fixed_slots --tier "$TIER" --goal "$GOAL" --id_start 0 --id_end 3 --n_starts 3 --n_sim 60 --fixed_slots "$INITIAL_MATCHES" --allow_general "$ALLOW_GENERAL" --seed "$SEED" --out smoke.csv
           python3 - "$INITIAL_MATCHES" <<'PY'
-          import csv,sys
+          import csv,math,sys
           expected=int(sys.argv[1])
           with open("smoke.csv",newline="") as f: rows=list(csv.DictReader(f))
           assert rows, "no decision rows"
+          assert all(int(r["fixed_slot_policy_version"]) == 1 for r in rows)
           first={}
           for r in rows:
               bid=int(r["biscuit_id"])
               if int(r["decision_step"])==0:
-                  first[bid]=(int(r["matched_count"]),int(r["fixed_slot_mask"]).bit_count())
+                  first[bid]={
+                      "matched":int(r["matched_count"]),
+                      "mask":int(r["fixed_slot_mask"]),
+                      "slots":{
+                          s:(int(r[f"slot{s}_opt_idx"]),float(r[f"slot{s}_value"]))
+                          for s in range(4)
+                      },
+                  }
           assert len(first)==3, first
-          assert all(m==expected and bits==expected for m,bits in first.values()), first
-          print("initial-state smoke test passed:", first)
+          assert all(
+              v["matched"]==expected and v["mask"].bit_count()==expected
+              for v in first.values()
+          ), first
+          for r in rows:
+              bid=int(r["biscuit_id"])
+              if bid not in first: continue
+              for s in range(4):
+                  if first[bid]["mask"] & (1 << s):
+                      option,value=first[bid]["slots"][s]
+                      assert int(r[f"slot{s}_opt_idx"]) == option, (bid,s,r)
+                      assert math.isclose(float(r[f"slot{s}_value"]),value,rel_tol=0,abs_tol=1e-5), (bid,s,r)
+          print("initial state + fixed-slot-preservation smoke test passed:", first)
           PY
           rm smoke.csv
 
