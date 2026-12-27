@@ -3,7 +3,6 @@ import pandas as pd
 import pytest
 
 from analysis_io import (
-    feynman_threshold,
     read_q1_summary,
     read_q2_summary,
     write_analysis_csv,
@@ -11,9 +10,7 @@ from analysis_io import (
 from mcts_csv_schema import (
     FIXED_HEADER, LEGACY_FIXED_HEADER, expected_header, validate_header,
 )
-from plot_results import (
-    plot_q1, plot_q1_progress, plot_q1_quality, plot_q2, plot_q2_goal_quality,
-)
+from plot_results import plot_q1, plot_q1_progress, plot_q1_quality, plot_q2
 from q1_matched_at_switch_analysis import (
     aggregate_file, analyze, proportion_ci, _load_source_records,
 )
@@ -399,123 +396,99 @@ def test_q1_reader_rebuilds_wilson_ci_from_counts_when_stored_bounds_are_bad(tmp
         assert row["success_rate"] == pytest.approx(expected_rate)
         assert row["success_ci95_low"] <= expected_rate <= row["success_ci95_high"]
 
-def _q2_events():
+def _q2_episode_points():
     rows = []
-    for source, score in (("general", 0.95), ("fixed_1", 0.80), ("fixed_2", 0.70)):
+    for source, go_base, stop_base in (
+        ("general", 3.0, 2.0),
+        ("fixed_1", 2.0, 2.5),
+        ("fixed_2", 1.0, 2.2),
+    ):
         for i in range(4):
-            n = 9
-            reference = float(feynman_threshold(n))
             rows.append({
                 "source": source,
                 "resource_tier": 0,
                 "goal_id": 0,
-                "n_light_remaining": n,
                 "episode_id": f"{source}-{i}",
-                "slot_score_ratio": score + i * 0.001,
-                "goal_quality_progress": 0.30 + i * 0.05,
-                "feynman_reference": reference,
-                "difference": score + i * 0.001 - reference,
+                "remaining_resource_ratio": 0.525,
+                "mean_q_go": go_base + i * 0.1,
+                "mean_q_stop": stop_base + i * 0.05,
+                "decisions": 2,
             })
     return pd.DataFrame(rows)
 
 
-def test_q2_source_is_part_of_aggregation_key(tmp_path):
-    events = _q2_events()
-    summary = summarize_curve(
-        events,
-        ["source", "resource_tier", "goal_id", "n_light_remaining"],
-        min_episodes=2,
-        n_boot=100,
-        seed=42,
-    )
-    assert set(summary["source"]) == {"general", "fixed_1", "fixed_2"}
-    assert len(summary) == 3
-    assert summary["mean_slot_score_ratio"].nunique() == 3
-    assert "mean_goal_quality_progress" in summary.columns
-    assert summary["mean_goal_quality_progress"].tolist() == pytest.approx([0.375] * 3)
+def test_q2_pools_general_fixed1_fixed2_into_one_curve(tmp_path):
+    from q2_regression import summarize_curve
 
-    path = tmp_path / "q2.csv"
+    summary = summarize_curve(
+        _q2_episode_points(), min_episodes=2, n_boot=500, seed=42
+    )
+    assert len(summary) == 1
+    row = summary.iloc[0]
+    assert "source" not in summary.columns
+    assert row["episodes"] == 12
+    assert row["decisions"] == 24
+    assert row["general_episodes"] == 4
+    assert row["fixed_1_episodes"] == 4
+    assert row["fixed_2_episodes"] == 4
+    assert row["mean_q_go"] == pytest.approx(2.15)
+    assert row["mean_q_stop"] == pytest.approx(2.308333333333333)
+    assert row["mean_q_margin"] == pytest.approx(-0.158333333333333)
+    assert bool(row["meets_min_episodes"]) is True
+
+    path = tmp_path / "q2_go_stop.csv"
     write_analysis_csv(summary, path, "q2")
     loaded = read_q2_summary(path)
-    assert set(loaded["source"]) == {"general", "fixed_1", "fixed_2"}
-    out = tmp_path / "q2.png"
+    assert loaded.loc[0, "remaining_resource_ratio"] == pytest.approx(0.525)
+    out = tmp_path / "q2_go_stop.png"
     plot_q2(loaded, str(out))
     assert out.exists() and out.stat().st_size > 0
-    quality_out = tmp_path / "q2_goal_quality.png"
-    plot_q2_goal_quality(loaded, str(quality_out))
-    assert quality_out.exists() and quality_out.stat().st_size > 0
 
 
-def test_q2_legacy_file_is_explicitly_tagged(tmp_path):
-    frame = _q2_events()
-    summary = summarize_curve(
-        frame[frame["source"] == "general"].drop(columns=["source"]),
-        ["resource_tier", "goal_id", "n_light_remaining"],
-        min_episodes=2,
-        n_boot=100,
-        seed=42,
+def test_q2_episode_bootstrap_is_batched_and_reproducible():
+    from q2_regression import _paired_bootstrap_ci
+
+    q_go = np.asarray([1.0, 2.0, 3.0, 4.0, 5.0])
+    q_stop = np.asarray([2.0, 2.0, 2.0, 2.0, 2.0])
+    a = _paired_bootstrap_ci(
+        q_go, q_stop, 300, np.random.default_rng(7), max_elements=5
     )
-    path = tmp_path / "q2_legacy.csv"
-    summary.to_csv(path, index=False)
-    loaded = read_q2_summary(path)
-    assert set(loaded["source"]) == {"combined_legacy"}
-
-
-def test_q2_inconsistent_feynman_reference_is_rejected(tmp_path):
-    events = _q2_events()
-    summary = summarize_curve(
-        events[events["source"] == "general"],
-        ["source", "resource_tier", "goal_id", "n_light_remaining"],
-        min_episodes=2,
-        n_boot=100,
-        seed=42,
+    b = _paired_bootstrap_ci(
+        q_go, q_stop, 300, np.random.default_rng(7), max_elements=500_000
     )
-    summary["mean_feynman_reference"] = 0.123
-    path = tmp_path / "q2_bad_reference.csv"
+    assert a == pytest.approx(b)
+    assert a[0] <= np.mean(q_go) <= a[1]
+    assert a[4] <= np.mean(q_go - q_stop) <= a[5]
+
+
+def test_q2_reader_rejects_duplicate_curve_points_and_bad_source_counts(tmp_path):
+    from q2_regression import summarize_curve
+
+    summary = summarize_curve(
+        _q2_episode_points(), min_episodes=2, n_boot=100, seed=42
+    )
+    duplicated = pd.concat([summary, summary], ignore_index=True)
+    duplicate_path = tmp_path / "q2_duplicate.csv"
+    write_analysis_csv(duplicated, duplicate_path, "q2")
+    with pytest.raises(ValueError, match="duplicate Q2 summary keys"):
+        read_q2_summary(duplicate_path)
+
+    bad_counts = summary.copy()
+    bad_counts.loc[0, "fixed_2_episodes"] -= 1
+    bad_path = tmp_path / "q2_bad_counts.csv"
+    write_analysis_csv(bad_counts, bad_path, "q2")
+    with pytest.raises(ValueError, match="episode counts must sum"):
+        read_q2_summary(bad_path)
+
+
+def test_q2_reader_rejects_resource_ratio_outside_unit_interval(tmp_path):
+    from q2_regression import summarize_curve
+
+    summary = summarize_curve(
+        _q2_episode_points(), min_episodes=2, n_boot=100, seed=42
+    )
+    summary["remaining_resource_ratio"] = 1.25
+    path = tmp_path / "q2_bad_ratio.csv"
     write_analysis_csv(summary, path, "q2")
-    with pytest.raises(ValueError, match="does not match"):
+    with pytest.raises(ValueError, match="within \\[0, 1\\]"):
         read_q2_summary(path)
-
-
-def test_q2_spent_axis_summary_roundtrip_and_plot(tmp_path):
-    events = _q2_events()
-    # Four observed consumed-count points per source, with the remaining-count
-    # reference retained as an event-level mean in the summary.
-    events["x_light_spent"] = np.tile(np.arange(1, 5), 3)
-    summary = summarize_curve(
-        events,
-        ["source", "resource_tier", "goal_id", "x_light_spent"],
-        min_episodes=2,
-        n_boot=100,
-        seed=42,
-    )
-    assert "x_light_spent" in summary.columns
-    assert "n_light_remaining" not in summary.columns
-
-    path = tmp_path / "q2_spent.csv"
-    write_analysis_csv(summary, path, "q2")
-    loaded = read_q2_summary(path)
-    assert set(loaded["source"]) == {"general", "fixed_1", "fixed_2"}
-    assert loaded["x_light_spent"].tolist() == sorted(loaded["x_light_spent"].tolist())
-
-    out = tmp_path / "q2_spent.png"
-    plot_q2(loaded, str(out))
-    assert out.exists() and out.stat().st_size > 0
-    quality_out = tmp_path / "q2_goal_quality.png"
-    plot_q2_goal_quality(loaded, str(quality_out))
-    assert quality_out.exists() and quality_out.stat().st_size > 0
-
-
-def test_q2_summary_rejects_both_curve_axes(tmp_path):
-    events = _q2_events()
-    summary = summarize_curve(
-        events,
-        ["source", "resource_tier", "goal_id", "n_light_remaining"],
-        min_episodes=2,
-        n_boot=100,
-        seed=42,
-    )
-    summary["x_light_spent"] = 1
-    path = tmp_path / "q2_ambiguous.csv"
-    with pytest.raises(ValueError, match="exactly one curve axis"):
-        write_analysis_csv(summary, path, "q2")

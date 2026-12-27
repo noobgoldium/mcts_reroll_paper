@@ -13,23 +13,23 @@ import numpy as np
 import pandas as pd
 
 SCHEMA_VERSION = 2
+Q2_SCHEMA_VERSION = 3
 Q1_REQUIRED = {
     "goal_id", "resource_tier", "comparison_group", "biscuit_count",
     "success_rate", "success_ci95_low", "success_ci95_high",
 }
 Q2_REQUIRED_COMMON = {
-    "goal_id", "resource_tier", "source", "episodes", "events",
-    "mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
-    "mean_feynman_reference", "meets_min_episodes",
+    "goal_id", "resource_tier", "remaining_resource_ratio",
+    "episodes", "decisions",
+    "general_episodes", "fixed_1_episodes", "fixed_2_episodes",
+    "mean_q_go", "q_go_ci95_low", "q_go_ci95_high",
+    "mean_q_stop", "q_stop_ci95_low", "q_stop_ci95_high",
+    "mean_q_margin", "q_margin_ci95_low", "q_margin_ci95_high",
+    "meets_min_episodes",
 }
-Q2_AXIS_COLUMNS = {"n_light_remaining", "x_light_spent"}
-# Backward-compatible alias for callers that specifically expect the remaining-count form.
-Q2_REQUIRED = Q2_REQUIRED_COMMON | {"n_light_remaining"}
-Q2_EVENT_REQUIRED = {
-    "source", "episode_id", "resource_tier", "goal_id", "biscuit_id",
-    "slot", "x_light_spent", "n_light_remaining", "slot_score_ratio",
-    "feynman_reference",
-}
+Q2_AXIS_COLUMNS = {"remaining_resource_ratio"}
+Q2_REQUIRED = Q2_REQUIRED_COMMON
+
 
 
 def feynman_threshold(n):
@@ -257,7 +257,7 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
 
 
 def _require_q2_summary_columns(df: pd.DataFrame, path: str) -> str:
-    """Validate common Q2 fields and return the single independent curve axis."""
+    """Validate the pooled GO/STOP Q2 summary and return its ratio axis."""
     _require_columns(df, Q2_REQUIRED_COMMON, "Q2", path)
     axes = sorted(Q2_AXIS_COLUMNS.intersection(df.columns))
     if len(axes) != 1:
@@ -279,87 +279,80 @@ def _parse_bool(series: pd.Series, path: str, column: str) -> pd.Series:
 
 
 def read_q2_summary(path: str | Path) -> pd.DataFrame:
-    """Read either remaining-count (n) or consumed-count (x) Q2 curve summaries.
-
-    The two curve families have different independent variables. A summary must
-    carry exactly one of n_light_remaining or x_light_spent; Feynman's closed-form
-    threshold can be checked directly only on the remaining-count axis.
-    """
+    """Read and validate a pooled Q2 GO/STOP curve summary."""
     path = str(path)
     df = pd.read_csv(path)
     if "schema_version" in df.columns:
-        versions = pd.to_numeric(df["schema_version"], errors="coerce").dropna().unique()
-        if len(versions) and any(int(v) > SCHEMA_VERSION or int(v) < 1 for v in versions):
-            raise ValueError(f"{path}: unsupported Q2 schema_version={versions.tolist()}")
-    if "source" not in df.columns:
-        df["source"] = "combined_legacy"
+        versions = pd.to_numeric(
+            df["schema_version"], errors="coerce"
+        ).dropna().unique()
+        if len(versions) and any(
+            int(version) != Q2_SCHEMA_VERSION for version in versions
+        ):
+            raise ValueError(
+                f"{path}: expected Q2 schema_version={Q2_SCHEMA_VERSION}, "
+                f"found {versions.tolist()}"
+            )
 
     axis = _require_q2_summary_columns(df, path)
     numeric = [
-        "goal_id", "resource_tier", "n_light_remaining", "x_light_spent",
-        "episodes", "events", "mean_slot_score_ratio", "score_ci95_low",
-        "score_ci95_high", "mean_feynman_reference",
-        "mean_difference_score_minus_feynman",
-        "difference_ci95_low", "difference_ci95_high",
-        "mean_goal_quality_progress", "goal_quality_ci95_low", "goal_quality_ci95_high",
+        "goal_id", "resource_tier", axis, "episodes", "decisions",
+        "general_episodes", "fixed_1_episodes", "fixed_2_episodes",
+        "mean_q_go", "q_go_ci95_low", "q_go_ci95_high",
+        "mean_q_stop", "q_stop_ci95_low", "q_stop_ci95_high",
+        "mean_q_margin", "q_margin_ci95_low", "q_margin_ci95_high",
     ]
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
     _validate_integer_domain(df, "resource_tier", 0, 4, path)
-
-    axis_values = df[axis].to_numpy(dtype=float)
-    if (
-        not np.isfinite(axis_values).all()
-        or not np.equal(axis_values, np.floor(axis_values)).all()
-        or (axis_values < 0).any()
-    ):
-        raise ValueError(f"{path}: {axis} must contain finite non-negative integers")
-
-    for column in ("episodes", "events"):
-        if (df[column] < 0).any():
-            raise ValueError(f"{path}: {column} cannot be negative")
     for column in (
-        "mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
-        "mean_feynman_reference", "mean_goal_quality_progress",
-        "goal_quality_ci95_low", "goal_quality_ci95_high",
+        "episodes", "decisions", "general_episodes",
+        "fixed_1_episodes", "fixed_2_episodes",
     ):
-        if column not in df.columns:
-            continue
-        vals = df[column].dropna()
-        if ((vals < -1e-6) | (vals > 1.0 + 1e-6)).any():
-            raise ValueError(f"{path}: {column} must be within [0, 1]")
+        _validate_integer_domain(df, column, 0, 2**53, path)
 
-    quality_ci_columns = {
-        "goal_quality_ci95_low", "mean_goal_quality_progress",
-        "goal_quality_ci95_high",
-    }
-    if quality_ci_columns.issubset(df.columns):
-        bounds = df[[
-            "goal_quality_ci95_low", "mean_goal_quality_progress",
-            "goal_quality_ci95_high",
-        ]]
-        valid = bounds.notna().all(axis=1)
-        if (
-            (bounds.loc[valid, "goal_quality_ci95_low"] > bounds.loc[valid, "mean_goal_quality_progress"]).any()
-            or (bounds.loc[valid, "mean_goal_quality_progress"] > bounds.loc[valid, "goal_quality_ci95_high"]).any()
-        ):
-            raise ValueError(f"{path}: goal-quality CI must satisfy low <= mean <= high")
+    ratio = df[axis].to_numpy(dtype=float)
+    if not np.isfinite(ratio).all() or ((ratio < 0.0) | (ratio > 1.0)).any():
+        raise ValueError(f"{path}: {axis} must be finite and within [0, 1]")
+
+    if df[[
+        "mean_q_go", "mean_q_stop", "mean_q_margin"
+    ]].isna().any().any():
+        raise ValueError(f"{path}: mean GO/STOP Q values cannot be missing")
+    if (df["decisions"] < df["episodes"]).any():
+        raise ValueError(f"{path}: decisions must be >= episodes")
+    source_total = (
+        df["general_episodes"] + df["fixed_1_episodes"] + df["fixed_2_episodes"]
+    )
+    if not source_total.eq(df["episodes"]).all():
+        raise ValueError(
+            f"{path}: general/fixed_1/fixed_2 episode counts must sum to episodes"
+        )
+
+    if (df[["mean_q_go", "mean_q_stop"]] < -1e-8).any().any():
+        raise ValueError(f"{path}: GO and STOP Q scores cannot be negative")
+    if not np.allclose(
+        df["mean_q_margin"].to_numpy(dtype=float),
+        (df["mean_q_go"] - df["mean_q_stop"]).to_numpy(dtype=float),
+        rtol=1e-7, atol=1e-8,
+    ):
+        raise ValueError(f"{path}: mean_q_margin must equal mean_q_go - mean_q_stop")
+
+    for metric in ("go", "stop", "margin"):
+        low = df[f"q_{metric}_ci95_low"]
+        high = df[f"q_{metric}_ci95_high"]
+        valid = low.notna() & high.notna()
+        if (low.loc[valid] > high.loc[valid]).any():
+            raise ValueError(f"{path}: Q2 {metric} CI lower bound exceeds upper bound")
+    for column in ("q_go_ci95_low", "q_stop_ci95_low"):
+        values = df[column].dropna()
+        if (values < -1e-8).any():
+            raise ValueError(f"{path}: {column} cannot be negative")
 
     df["meets_min_episodes"] = _parse_bool(
         df["meets_min_episodes"], path, "meets_min_episodes"
     )
-    if axis == "n_light_remaining":
-        expected = feynman_threshold(axis_values)
-        actual = df["mean_feynman_reference"].to_numpy(dtype=float)
-        if not np.allclose(actual, expected, rtol=1e-6, atol=1e-6, equal_nan=False):
-            raise ValueError(
-                f"{path}: mean_feynman_reference does not match sqrt(n)/(sqrt(n)+1)"
-            )
-
-    keys = ["source", "goal_id", "resource_tier"]
-    if "slot" in df.columns:
-        keys.append("slot")
-    keys.append(axis)
+    keys = ["goal_id", "resource_tier", axis]
     if df.duplicated(keys).any():
         sample = df.loc[df.duplicated(keys, keep=False), keys].head(5).to_dict("records")
         raise ValueError(f"{path}: duplicate Q2 summary keys {keys}: {sample}")
@@ -380,7 +373,7 @@ def write_analysis_csv(
     else:
         raise ValueError(f"unknown analysis kind: {kind}")
     out = df.copy()
-    out["schema_version"] = SCHEMA_VERSION
+    out["schema_version"] = Q2_SCHEMA_VERSION if kind == "q2" else SCHEMA_VERSION
     out = out[["schema_version"] + [column for column in out.columns if column != "schema_version"]]
     if sort_by:
         missing = set(sort_by) - set(out.columns)

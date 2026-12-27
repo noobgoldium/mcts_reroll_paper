@@ -322,139 +322,131 @@ def plot_q1_quality(df: pd.DataFrame, out_path: str) -> None:
 
 
 def plot_q2(df: pd.DataFrame, out_path: str) -> None:
-    """Plot independent source × tier estimates on either Q2 curve axis."""
-    x_key = "n_light_remaining" if "n_light_remaining" in df.columns else "x_light_spent"
-    if x_key not in df.columns:
-        raise ValueError("Q2 summary needs n_light_remaining or x_light_spent")
-    remaining_axis = x_key == "n_light_remaining"
+    """Plot pooled GO and STOP Q-score curves by remaining-resource ratio."""
+    required = {
+        "goal_id", "resource_tier", "remaining_resource_ratio",
+        "mean_q_go", "q_go_ci95_low", "q_go_ci95_high",
+        "mean_q_stop", "q_stop_ci95_low", "q_stop_ci95_high",
+        "episodes", "meets_min_episodes",
+    }
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Q2 GO/STOP summary missing columns: {sorted(missing)}")
 
     goals = sorted(df["goal_id"].unique())
     tiers = sorted(df["resource_tier"].unique())
-    sources = sorted(df["source"].astype(str).unique())
     ncols = 5
     nrows = max(1, (len(goals) + ncols - 1) // ncols)
-
     fig, axes = plt.subplots(
-        nrows, ncols, figsize=(14, 5 * nrows),
+        nrows, ncols, figsize=(15, 5 * nrows),
         sharey=False, squeeze=False, constrained_layout=True,
     )
-    axis_title = "remaining light-dough count" if remaining_axis else "light-dough rerolls spent"
     fig.suptitle(
-        f"Q2 — Slot match score ratio by {axis_title}\n"
-        "(source × resource tier × goal spec)",
+        "Q2 — Pooled GO / STOP MCTS Q-score thresholds\n"
+        "(general + fixed_1 + fixed_2; grouped by resource tier and goal)",
         fontsize=13, fontweight="bold", color=TEXT_PRI,
     )
 
     for idx, goal in enumerate(goals):
         row, col = divmod(idx, ncols)
         ax = axes[row][col]
-        g = df[df["goal_id"] == goal].copy()
+        goal_frame = df[df["goal_id"] == goal]
 
-        all_x = g[x_key].dropna()
-        if remaining_axis and not all_x.empty:
-            x_range = np.linspace(float(all_x.min()), float(all_x.max()), 200)
-            root = np.sqrt(np.maximum(x_range, 0.0))
-            feynman = root / (root + 1.0)
-            ax.plot(
-                x_range, feynman, color=FEYNMAN_COLOR, linewidth=1.2,
-                linestyle="--", label="Feynman baseline", zorder=2,
-            )
+        for tier in tiers:
+            points = goal_frame[
+                goal_frame["resource_tier"] == tier
+            ].sort_values("remaining_resource_ratio")
+            if points.empty:
+                continue
+            color = TIER_COLORS.get(int(tier), "#777777")
+            x = points["remaining_resource_ratio"].to_numpy(dtype=float)
+            enough = points["meets_min_episodes"].to_numpy(dtype=bool)
 
-        for source in sources:
-            marker = SOURCE_MARKERS.get(source, "X")
-            for tier in tiers:
-                part = g[(g["source"].astype(str) == source) &
-                         (g["resource_tier"] == tier)].sort_values(x_key)
-                if part.empty:
-                    continue
-                color = TIER_COLORS.get(int(tier), "#777777")
-
-                # On spent-count curves the reference is an observed mean per x,
-                # not a closed-form function of x.
-                if not remaining_axis:
-                    ax.scatter(
-                        part[x_key].to_numpy(dtype=float),
-                        part["mean_feynman_reference"].to_numpy(dtype=float),
-                        marker="x", color=color, s=24, linewidths=1.0,
-                        zorder=3,
+            for metric, label, linestyle, marker in (
+                ("go", "GO: best continue Q", "-", "o"),
+                ("stop", "STOP: stop-action Q", "--", "s"),
+            ):
+                mean = points[f"mean_q_{metric}"].to_numpy(dtype=float)
+                low = points[f"q_{metric}_ci95_low"].to_numpy(dtype=float)
+                high = points[f"q_{metric}_ci95_high"].to_numpy(dtype=float)
+                finite_ci = np.isfinite(low) & np.isfinite(high)
+                if finite_ci.any():
+                    ax.fill_between(
+                        x[finite_ci], low[finite_ci], high[finite_ci],
+                        color=color, alpha=0.10, linewidth=0,
                     )
-
-                for sufficient in (True, False):
-                    points = part[part["meets_min_episodes"] == sufficient]
-                    if points.empty:
-                        continue
-                    y = points["mean_slot_score_ratio"].to_numpy(dtype=float)
-                    ci_low = points["score_ci95_low"].to_numpy(dtype=float)
-                    ci_high = points["score_ci95_high"].to_numpy(dtype=float)
-                    lower = np.where(np.isfinite(ci_low), np.maximum(0.0, y - ci_low), 0.0)
-                    upper = np.where(np.isfinite(ci_high), np.maximum(0.0, ci_high - y), 0.0)
-                    ax.errorbar(
-                        points[x_key].to_numpy(dtype=float), y,
-                        yerr=np.vstack([lower, upper]),
-                        fmt=marker, linestyle="none", color=color,
-                        markerfacecolor=color if sufficient else "none",
-                        markeredgecolor=color, markersize=4, capsize=2,
-                        elinewidth=0.8, zorder=4 if sufficient else 3,
+                ax.plot(
+                    x, mean, color=color, linestyle=linestyle,
+                    marker=marker, markersize=3.7, linewidth=1.15,
+                    label=f"Tier {tier} {label}",
+                )
+                insufficient = ~enough
+                if insufficient.any():
+                    ax.scatter(
+                        x[insufficient], mean[insufficient],
+                        marker=marker, s=28, facecolors="none",
+                        edgecolors=color, linewidths=1.0, zorder=5,
                     )
 
         ax.set_title(f"Goal {goal}", fontweight="bold")
-        ax.set_xlabel(
-            "Remaining light-dough count n" if remaining_axis
-            else "Light-dough rerolls spent x"
+        ax.set_xlabel("Remaining light-dough resource ratio")
+        ax.set_ylabel("MCTS estimated Q score")
+        ax.set_xlim(0.0, 1.0)
+        ax.set_xticks(
+            np.linspace(0.0, 1.0, 6),
+            [f"{int(value * 100)}%" for value in np.linspace(0.0, 1.0, 6)],
         )
-        ax.set_ylabel("Slot score ratio")
-        ax.set_ylim(0, 1.02)
-        ax.set_xlim(left=0)
+        ax.set_ylim(bottom=0.0)
+        ax.grid(alpha=0.18, linewidth=0.6)
 
     for idx in range(len(goals), nrows * ncols):
         row, col = divmod(idx, ncols)
         axes[row][col].set_visible(False)
 
     tier_handles = [
-        mpatches.Patch(color=TIER_COLORS.get(int(t), "#777777"), label=f"Tier {t}")
-        for t in tiers
+        mpatches.Patch(
+            color=TIER_COLORS.get(int(tier), "#777777"),
+            label=f"Resource tier {tier}",
+        )
+        for tier in tiers
     ]
-    source_handles = [
+    decision_handles = [
         plt.Line2D(
-            [0], [0], marker=SOURCE_MARKERS.get(source, "X"), linestyle="none",
-            color=TEXT_PRI, markerfacecolor="white", markeredgecolor=TEXT_PRI,
-            markersize=5, label=f"Source: {source}",
-        )
-        for source in sources
+            [0], [0], color=TEXT_PRI, linestyle="-", marker="o",
+            markersize=4, label="GO: best legal continue action",
+        ),
+        plt.Line2D(
+            [0], [0], color=TEXT_PRI, linestyle="--", marker="s",
+            markersize=4, label="STOP: stop action",
+        ),
+        plt.Line2D(
+            [0], [0], color=TEXT_PRI, marker="o", linestyle="none",
+            markerfacecolor=TEXT_PRI, markersize=4,
+            label="Meets minimum episode count",
+        ),
+        plt.Line2D(
+            [0], [0], color=TEXT_PRI, marker="o", linestyle="none",
+            markerfacecolor="none", markersize=4,
+            label="Insufficient episode count",
+        ),
     ]
-    sample_handles = [
-        plt.Line2D([0], [0], marker="o", linestyle="none", color=TEXT_PRI,
-                   markerfacecolor=TEXT_PRI, markersize=4, label="Meets minimum episodes"),
-        plt.Line2D([0], [0], marker="o", linestyle="none", color=TEXT_PRI,
-                   markerfacecolor="none", markersize=4, label="Insufficient episodes"),
-    ]
-    if remaining_axis:
-        reference_handle = plt.Line2D(
-            [0], [0], color=FEYNMAN_COLOR, linewidth=1.3,
-            linestyle="--", label="Feynman baseline",
-        )
-    else:
-        reference_handle = plt.Line2D(
-            [0], [0], marker="x", linestyle="none", color=TEXT_PRI,
-            markersize=5, label="Mean Feynman reference at observed x",
-        )
-    handles = tier_handles + source_handles + sample_handles + [reference_handle]
+    handles = tier_handles + decision_handles
     fig.legend(
-        handles=handles, loc="lower center", ncol=min(6, len(handles)),
-        frameon=False, fontsize=8, bbox_to_anchor=(0.5, -0.035),
+        handles=handles, loc="lower center",
+        ncol=min(6, len(handles)), frameon=False,
+        fontsize=8, bbox_to_anchor=(0.5, -0.035),
     )
-    caption = (
-        "Each marker is one source × tier × observed curve-axis estimate; "
-        "error bars are episode-bootstrap 95% CI. Color=tier, shape=source, "
-        "filled=minimum episode count reached, open=insufficient sample."
+    fig.text(
+        0.5, -0.085,
+        "All three sources are pooled. X uses current light dough / light dough at session entry "
+        "in 5-percentage-point bins. Bands are paired episode-bootstrap 95% CIs; "
+        "episode means are resampled, not individual decision rows. "
+        "GO/STOP curve crossing indicates the estimated decision boundary.",
+        ha="center", fontsize=7.2, color=TEXT_SEC,
     )
-    if not remaining_axis:
-        caption += " X marks show the mean event-level Feynman reference for each spent-count point."
-    fig.text(0.5, -0.085, caption, ha="center", fontsize=7.2, color=TEXT_SEC)
     fig.savefig(out_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
-    print(f"Q2 그래프 저장: {out_path}")
-
+    print(f"Q2 GO/STOP 그래프 저장: {out_path}")
 
 
 def plot_q2_goal_quality(df: pd.DataFrame, out_path: str) -> None:
