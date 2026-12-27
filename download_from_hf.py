@@ -64,8 +64,14 @@ def main() -> None:
             repo_id=args.repo_id, repo_type=args.repo_type,
             filename=repo_path, token=token,
         )
+        # Older merged_v3 fixed exports predate fixed_slot_policy_version.
+        # The schema validator accepts only the exact known legacy header
+        # when this compatibility flag is enabled; all other mismatches fail.
         validate_csv_file(
-            local_cache_path, kind, check_rows=args.validate_rows
+            local_cache_path,
+            kind,
+            check_rows=args.validate_rows,
+            allow_legacy_fixed=(kind == "fixed"),
         )
         dest = out_dir / Path(repo_path).name
         if dest.exists():
