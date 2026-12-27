@@ -29,7 +29,7 @@ from analysis_io import write_analysis_csv
 
 REQUIRED = [
     "biscuit_id", "resource_tier", "goal_id", "decision_step",
-    "matched_at_switch", "goal_achieved",
+    "matched_at_switch", "goal_achieved", "terminal_reason",
     "bg_spent", "bl_spent", "biscuit_score", "progress",
 ]
 
@@ -51,7 +51,11 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     df = pd.read_csv(path, usecols=REQUIRED)
     for col in REQUIRED:
         df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["biscuit_id", "decision_step", "matched_at_switch"])
+    df = df.dropna(subset=[
+        "biscuit_id", "decision_step", "matched_at_switch", "terminal_reason"
+    ])
+    if not df["terminal_reason"].isin([0, 1, 2, 3]).all():
+        raise ValueError(f"{path}: terminal_reason must be one of 0, 1, 2, 3")
     invalid_progress = (
         df["progress"].isna()
         | ~np.isfinite(df["progress"].to_numpy(dtype=float))
@@ -67,15 +71,14 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     key = ["resource_tier", "goal_id", "biscuit_id"]
     # 동일 키가 여러 청크에서 반복되어도 (같은 biscuit 경로) 마지막 단계 행을 선택한다.
     last = df.sort_values("decision_step", kind="stable").groupby(key, sort=False).tail(1)
-    achieved = df.groupby(key, sort=False)["goal_achieved"].max().rename("goal_achieved_any")
     best_progress = df.groupby(key, sort=False)["progress"].max().rename("best_goal_progress_any")
     out = (
         last.set_index(key)
-        .join(achieved)
         .join(best_progress)
         .reset_index()
     )
-    out["goal_achieved"] = out["goal_achieved_any"]
+    # Only terminal_reason 1/2 represent an actual completed biscuit.
+    out["trajectory_complete"] = out["terminal_reason"].isin([1, 2])
     # The raw MCTS CSV already stores terminal progress at every decision state.
     # Reconstruct the exact reward formula used by compute_reward() without rerunning MCTS.
     out["goal_progress"] = out["progress"].clip(0.0, 1.0)
@@ -85,11 +88,13 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
         + (out["biscuit_score"] / 200.0) * 0.1
     )
     out = out[key + [
-        "matched_at_switch", "goal_achieved", "goal_progress",
+        "matched_at_switch", "goal_achieved", "terminal_reason",
+        "trajectory_complete", "decision_step", "goal_progress",
         "best_goal_progress", "mcts_reward",
         "bg_spent", "bl_spent", "biscuit_score",
     ]]
     out["matched_at_switch"] = out["matched_at_switch"].astype(int)
+    out["terminal_reason"] = out["terminal_reason"].astype(int)
     return out.dropna(subset=["goal_achieved", "goal_progress", "mcts_reward"])
 
 
@@ -236,7 +241,17 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
         # Q1 is specifically the 1-match versus 2-match transition decision.
         # Never let no-switch or >=3-match initial/session cases dilute these groups.
         for matched in (1, 2):
-            part = all_group[switch_values == matched]
+            observed_part = all_group[switch_values == matched]
+            if observed_part.empty:
+                continue
+            part = observed_part.loc[observed_part["trajectory_complete"]].copy()
+            incomplete_count = int(len(observed_part) - len(part))
+            print(
+                f"  Q1 completion source={source} tier={tier} goal={goal} "
+                f"switch={matched}: completed={len(part):,}/observed={len(observed_part):,}, "
+                f"censored={incomplete_count:,}",
+                flush=True,
+            )
             if part.empty:
                 continue
 
@@ -267,6 +282,9 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                     f"{'s' if matched != 1 else ''}"
                 ),
                 "biscuit_count": len(part),
+                "observed_biscuit_count": len(observed_part),
+                "incomplete_count": incomplete_count,
+                "completion_rate": len(part) / len(observed_part),
                 "biscuit_pct": round(len(part) / len(all_group) * 100, 1),
                 "success_count": int(np.sum(achieved)),
                 "partial_progress_count": int(np.count_nonzero(
@@ -338,10 +356,12 @@ def print_verdict(summary: pd.DataFrame) -> None:
         b_n = int(b["biscuit_count"].iloc[0])
         print(
             f"source={source} tier={tier} goal={goal}: "
-            f"1매칭 경로 내 달성률={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
-            f"종료 진행도={progress_a * 100:.2f}%; "
-            f"2매칭 경로 내 달성률={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
-            f"종료 진행도={progress_b * 100:.2f}%; "
+            f"1매칭 완료 경로 달성률={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
+            f"진행도={progress_a * 100:.2f}% "
+            f"(완료 {int(a['biscuit_count'].iloc[0]):,}/{int(a['observed_biscuit_count'].iloc[0]):,}); "
+            f"2매칭 완료 경로 달성률={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
+            f"진행도={progress_b * 100:.2f}% "
+            f"(완료 {int(b['biscuit_count'].iloc[0]):,}/{int(b['observed_biscuit_count'].iloc[0]):,}); "
             f"진행도 차이={progress_diff * 100:+.2f}%p → {winner}"
         )
 

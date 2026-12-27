@@ -259,7 +259,7 @@ struct Record {
     int legal_mask = 0;
     int matched_count = 0, goal_achieved = 0;
     int bg_spent = 0, bl_spent = 0, decision_step = 0;
-    int terminal_reason = 0; // 0=decision, 1=voluntary stop, 2=no legal continuation
+    int terminal_reason = 0; // 0=decision, 1=voluntary stop, 2=no legal continuation, 3=censored path
     uint64_t rng_seed = 0;
     uint64_t state_samples = 0;
     int state_matched_min = -1, state_matched_max = -1;
@@ -527,6 +527,7 @@ struct MCTSTree {
             switch_bl_remaining = bl;
         }
         int previous_action = -1;
+        bool terminal_record_written = false;
 
         for (int depth = 0; depth < max_depth; ++depth) {
             Record rec;
@@ -583,7 +584,14 @@ struct MCTSTree {
             if (q_light_count > 0)
                 rec.q_light_avg = q_light_sum / static_cast<float>(q_light_count);
 
-            if (best_action < 0) break;
+            if (best_action < 0) {
+                // No visited child: the MCTS policy path is censored, not finished.
+                rec.terminal_reason = 3;
+                rec.best_action = -1;
+                recs.push_back(rec);
+                terminal_record_written = true;
+                break;
+            }
             rec.best_action = best_action;
             rec.best_q = best_q;
             recs.push_back(rec);
@@ -593,6 +601,7 @@ struct MCTSTree {
                 fill_state_record(terminal, b, bg, bl, depth + 1, 1, light_session_active);
                 fill_state_stats(terminal, nodes[idx]);
                 recs.push_back(terminal);
+                terminal_record_written = true;
                 break;
             }
 
@@ -642,8 +651,29 @@ struct MCTSTree {
 
                 fill_state_stats(terminal, nodes[idx]);
                 recs.push_back(terminal);
+                terminal_record_written = true;
                 break;
             }
+        }
+
+        if (!terminal_record_written) {
+            // max_depth or an unexpected missing child: record a censored state.
+            Record terminal;
+            fill_state_record(terminal, b, bg, bl, max_depth, 3, light_session_active);
+            const auto terminal_matched = get_matched_slots(b, goal);
+            for (size_t slot = 0; slot < terminal_matched.size(); ++slot) {
+                if (terminal_matched[slot] && !previous_matched[slot]) {
+                    terminal.slot_match_event[slot] = 1;
+                    terminal.slot_match_step[slot] = max_depth;
+                    terminal.slot_match_action[slot] = previous_action;
+                    terminal.slot_match_score[slot] =
+                        slot_contribution(b[slot].opt_idx, b[slot].val);
+                    if (switch_bl_remaining >= 0)
+                        terminal.slot_match_x[slot] = switch_bl_remaining - bl;
+                }
+            }
+            if (idx >= 0) fill_state_stats(terminal, nodes[idx]);
+            recs.push_back(terminal);
         }
 
         if (switch_matched >= 0) {

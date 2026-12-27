@@ -120,6 +120,52 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
     assert summary.loc[0, "goal_progress_mean"] == pytest.approx(0.75)
     assert summary.loc[0, "mcts_reward_mean"] == pytest.approx(3.435)
 
+
+def test_q1_analysis_excludes_censored_search_paths(tmp_path):
+    import csv
+
+    path = tmp_path / "biscuit_tier_0_goal_0.csv"
+    header = expected_header("general")
+    rows = []
+    # Biscuit 10 is terminal at 1/4 progress; biscuit 11 is censored.
+    for biscuit_id, step, progress, terminal_reason in (
+        (10, 0, 0.25, 0),
+        (10, 1, 0.25, 2),
+        (11, 0, 0.25, 0),
+        (11, 1, 0.25, 0),
+    ):
+        row = {column: "0" for column in header}
+        row.update({
+            "progress": str(progress),
+            "goal_id": "0",
+            "resource_tier": "0",
+            "biscuit_id": str(biscuit_id),
+            "matched_at_switch": "1",
+            "goal_achieved": "0",
+            "terminal_reason": str(terminal_reason),
+            "bg_spent": str(step),
+            "bl_spent": str(step),
+            "decision_step": str(step),
+            "biscuit_score": "100",
+        })
+        rows.append(row)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    biscuits = aggregate_file(str(path), schema_kind="general")
+    assert len(biscuits) == 2
+    assert biscuits["trajectory_complete"].tolist() == [True, False]
+    biscuits["source"] = "general"
+    summary = analyze(biscuits, n_boot=0, seed=42)
+    assert len(summary) == 1
+    result = summary.iloc[0]
+    assert int(result["biscuit_count"]) == 1
+    assert int(result["observed_biscuit_count"]) == 2
+    assert int(result["incomplete_count"]) == 1
+    assert result["completion_rate"] == pytest.approx(0.5)
+
 def _q2_events():
     rows = []
     for source, score in (("general", 0.95), ("fixed_1", 0.80), ("fixed_2", 0.70)):

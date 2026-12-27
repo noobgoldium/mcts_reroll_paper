@@ -133,6 +133,8 @@ def validate_mcts_row(row: dict, kind: str, path: Path, line_no: int) -> None:
     goal = _int(row, "goal_id", path, line_no)
     action = _int(row, "best_action", path, line_no)
     terminal = _int(row, "terminal_reason", path, line_no)
+    if terminal not in (0, 1, 2, 3):
+        raise ValueError(f"{path}:{line_no}: terminal_reason must be 0, 1, 2, or 3")
     light_session = _int(row, "light_session_active", path, line_no)
     matched_count = _int(row, "matched_count", path, line_no)
     legal = _int(row, "legal_mask", path, line_no)

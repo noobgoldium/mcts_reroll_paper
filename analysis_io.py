@@ -83,6 +83,7 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         "bg_spent_mean", "bg_spent_ci95_low", "bg_spent_ci95_high",
         "bl_spent_mean", "bl_spent_ci95_low", "bl_spent_ci95_high", "score_mean",
         "success_count", "partial_progress_count",
+        "observed_biscuit_count", "incomplete_count", "completion_rate",
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
         "best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high",
         "mcts_reward_mean", "mcts_reward_ci95_low", "mcts_reward_ci95_high",
@@ -92,7 +93,10 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
     _validate_integer_domain(df, "resource_tier", 0, 4, path)
     if (df["biscuit_count"] < 0).any():
         raise ValueError(f"{path}: biscuit_count cannot be negative")
-    for count_column in ("success_count", "partial_progress_count"):
+    for count_column in (
+        "success_count", "partial_progress_count",
+        "observed_biscuit_count", "incomplete_count",
+    ):
         if count_column in df.columns:
             values = df[count_column].dropna().to_numpy(dtype=float)
             if (
@@ -103,6 +107,10 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
                 raise ValueError(f"{path}: {count_column} must contain non-negative integers")
             if (df[count_column].dropna() > df.loc[df[count_column].notna(), "biscuit_count"]).any():
                 raise ValueError(f"{path}: {count_column} cannot exceed biscuit_count")
+    if "completion_rate" in df.columns:
+        values = df["completion_rate"].dropna()
+        if ((values < -1e-9) | (values > 1.0 + 1e-9)).any():
+            raise ValueError(f"{path}: completion_rate must be within [0, 1]")
     for column in ("success_rate", "success_ci95_low", "success_ci95_high"):
         vals = df[column].dropna()
         if ((vals < -1e-9) | (vals > 1.0 + 1e-9)).any():
