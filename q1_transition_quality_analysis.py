@@ -40,6 +40,16 @@ SLOT_COLUMNS = [
 CHUNK_ROWS = 50_000
 BOOT_MAX_N = 20_000
 BOOT_BATCH = 100
+SUMMARY_COLUMNS = [
+    "analysis_schema_version", "source", "resource_tier", "goal_id",
+    "matched_at_switch", "biscuit_count", "goal_achieved_count_diagnostic",
+    "completed_count_diagnostic", "fixed_slot_integrity_violations_diagnostic",
+    "last_relative_goal_quality_mean", "last_relative_goal_quality_ci95_low",
+    "last_relative_goal_quality_ci95_high", "best_relative_goal_quality_mean",
+    "best_relative_goal_quality_ci95_low", "best_relative_goal_quality_ci95_high",
+    "relative_goal_q_mean", "relative_goal_q_ci95_low", "relative_goal_q_ci95_high",
+    "bg_spent_mean", "bl_spent_mean",
+]
 
 
 def _fixed_chunk_integrity(frame: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
@@ -391,9 +401,12 @@ def run_huggingface(args) -> pd.DataFrame:
             if fnmatch.fnmatch(filename, pattern):
                 matches.append((filename, source))
     if not matches:
-        raise FileNotFoundError(
-            f"merged_v3 general/fixed_1 CSVs not found for tier {tier} in {args.repo_id}"
+        print(
+            f"No merged_v3 general/fixed_1 files found for tier {tier}; "
+            "writing an empty tier summary.",
+            flush=True,
         )
+        return pd.DataFrame()
 
     # Resolve remote file sizes before deciding between bounded local download
     # and direct remote streaming.
@@ -513,13 +526,17 @@ def main():
     else:
         episodes = run_local(args)
     if episodes.empty:
-        raise SystemExit("No observed transition samples (matched_at_switch >= 0).")
-
-    summary = summarize(episodes, args.bootstrap, args.seed)
+        print(
+            "No observed transition samples in this tier; writing an empty tier summary.",
+            flush=True,
+        )
+        summary = pd.DataFrame(columns=SUMMARY_COLUMNS)
+    else:
+        summary = summarize(episodes, args.bootstrap, args.seed)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     summary.to_csv(output, index=False, float_format="%.10g", lineterminator="\n")
-    if not args.no_plots:
+    if not args.no_plots and not summary.empty:
         _plot_metric(
             summary, "last_relative_goal_quality_mean",
             "last_relative_goal_quality_ci95_low", "last_relative_goal_quality_ci95_high",
