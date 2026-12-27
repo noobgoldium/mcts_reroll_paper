@@ -2,9 +2,10 @@
 """Disk-bounded Q1 transition analysis for general, fixed_1, and fixed_2 trajectories.
 
 Every biscuit with an observed transition (matched_at_switch >= 0) is included,
-irrespective of goal achievement or trajectory completion. The raw CSV is read
-in chunks and reduced to one compact episode record before the next file is
-downloaded. Episode metrics are immediately accumulated into graph-ready
+irrespective of goal achievement or trajectory completion. Up to ten CSV files
+are downloaded concurrently, then processed one at a time; each processed file
+is deleted immediately. Raw CSVs are read in chunks and reduced to compact
+episode records. Episode metrics are immediately accumulated into graph-ready
 group statistics; raw episode frames are discarded. All three sources are
 pooled; q1_compare input is not used.
 
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import gc
 import os
@@ -41,6 +43,7 @@ SLOT_COLUMNS = [
     for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
 ]
 CHUNK_ROWS = 250_000
+MAX_DOWNLOAD_BATCH = 10
 BOOT_MAX_N = 20_000
 BOOT_BATCH = 100
 SUMMARY_COLUMNS = [
@@ -547,55 +550,38 @@ def run_huggingface(args) -> pd.DataFrame:
     reserve_bytes = int(args.disk_reserve_gb * (1024 ** 3))
     stage_root = Path(args.staging_dir)
     stage_root.mkdir(parents=True, exist_ok=True)
-    for index, (filename, source) in enumerate(matches, 1):
-        size = info_by_path.get(filename, 0)
+
+    cursor = 0
+    batch_number = 0
+    while cursor < len(matches):
         free = shutil.disk_usage(stage_root).free
-        required = reserve_bytes + int(size * args.disk_safety_factor)
-        can_download = free >= required
-        print(
-            f"[{index}/{len(matches)}] {filename} "
-            f"(remote={size / (1024**3):.2f} GiB, free={free / (1024**3):.2f} GiB, "
-            f"download_threshold≈{required / (1024**3):.2f} GiB)",
-            flush=True,
-        )
         if free < reserve_bytes:
             raise OSError(
-                f"Disk reserve reached before processing {filename}: "
-                f"{free / (1024**3):.2f} GiB free; reserve={args.disk_reserve_gb:.2f} GiB."
+                f"Disk reserve reached before batch starting at file {cursor + 1}: "
+                f"{free / (1024**3):.2f} GiB free; "
+                f"reserve={args.disk_reserve_gb:.2f} GiB."
             )
 
-        if can_download:
-            # Dedicated local_dir avoids the global Hub blob cache + copy2().
-            # Remove the whole staging directory after each file.
-            one_file_dir = stage_root / f"file_{index:03d}"
-            if one_file_dir.exists():
-                shutil.rmtree(one_file_dir)
-            one_file_dir.mkdir(parents=True)
-            try:
-                local_path = Path(hf_hub_download(
-                    repo_id=args.repo_id,
-                    repo_type="dataset",
-                    filename=filename,
-                    token=token,
-                    local_dir=str(one_file_dir),
-                ))
-                free_after_download = shutil.disk_usage(stage_root).free
-                if free_after_download < reserve_bytes:
-                    raise OSError(
-                        f"Free disk fell below the {args.disk_reserve_gb:.2f} GiB "
-                        f"reserve after downloading {filename}; cleaning staging and aborting."
-                    )
-                part = process_file_streaming(local_path, source)
-                accumulator.update(part)
-                del part
-            finally:
-                if one_file_dir.exists():
-                    shutil.rmtree(one_file_dir, ignore_errors=True)
-                gc.collect()
-        else:
-            # Oversized files are read over fsspec in bounded chunks without
-            # materializing the full multi-GB CSV on the runner's disk.
-            print("  local download skipped; processing remote stream", flush=True)
+        # Choose the largest next batch (up to ten files) that fits the
+        # conservative aggregate disk preflight. If even one file does not
+        # fit, process that file through remote streaming instead.
+        batch = matches[cursor:cursor + MAX_DOWNLOAD_BATCH]
+        while batch:
+            batch_bytes = sum(info_by_path[name] for name, _ in batch)
+            required = reserve_bytes + int(batch_bytes * args.disk_safety_factor)
+            if free >= required:
+                break
+            batch = batch[:-1]
+
+        if not batch:
+            filename, source = matches[cursor]
+            size = info_by_path[filename]
+            print(
+                f"[{cursor + 1}/{len(matches)}] {filename} "
+                f"(remote={size / (1024**3):.2f} GiB, free={free / (1024**3):.2f} GiB); "
+                "single-file preflight failed, using remote stream",
+                flush=True,
+            )
             fs = HfFileSystem(token=token, block_size=8 * 1024 * 1024)
             remote_path = f"datasets/{args.repo_id}/{filename}"
             with fs.open(remote_path, "r") as remote_file:
@@ -603,12 +589,94 @@ def run_huggingface(args) -> pd.DataFrame:
                 accumulator.update(part)
                 del part
             gc.collect()
+            remaining = shutil.disk_usage(stage_root).free
+            print(
+                f"  remote stream complete; free disk={remaining / (1024**3):.2f} GiB",
+                flush=True,
+            )
+            cursor += 1
+            continue
 
-        remaining = shutil.disk_usage(stage_root).free
+        batch_number += 1
+        batch_start = cursor + 1
+        batch_end = cursor + len(batch)
+        batch_bytes = sum(info_by_path[name] for name, _ in batch)
         print(
-            f"  file staging cleaned; free disk={remaining / (1024**3):.2f} GiB",
+            f"Batch {batch_number}: files {batch_start}-{batch_end}/{len(matches)}, "
+            f"downloading {len(batch)} file(s) concurrently "
+            f"(total={batch_bytes / (1024**3):.2f} GiB, "
+            f"free={free / (1024**3):.2f} GiB)",
             flush=True,
         )
+
+        batch_dirs = []
+        for offset in range(len(batch)):
+            one_file_dir = stage_root / (
+                f"batch_{batch_number:03d}_file_{cursor + offset + 1:03d}"
+            )
+            if one_file_dir.exists():
+                shutil.rmtree(one_file_dir)
+            one_file_dir.mkdir(parents=True)
+            batch_dirs.append(one_file_dir)
+
+        try:
+            # Each download has an isolated local_dir to avoid cache/path races.
+            # Download completion order does not affect analysis order.
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                futures = [
+                    executor.submit(
+                        hf_hub_download,
+                        repo_id=args.repo_id,
+                        repo_type="dataset",
+                        filename=filename,
+                        token=token,
+                        local_dir=str(batch_dirs[offset]),
+                    )
+                    for offset, (filename, _source) in enumerate(batch)
+                ]
+                local_paths = [Path(future.result()) for future in futures]
+
+            free_after_download = shutil.disk_usage(stage_root).free
+            if free_after_download < reserve_bytes:
+                raise OSError(
+                    f"Free disk fell below the {args.disk_reserve_gb:.2f} GiB "
+                    f"reserve after downloading batch {batch_number}; "
+                    "cleaning staging and aborting."
+                )
+
+            # Analyze sequentially, deleting each raw file as soon as its
+            # compact statistics have been incorporated into the accumulator.
+            for offset, ((filename, source), local_path) in enumerate(zip(batch, local_paths)):
+                print(
+                    f"  batch {batch_number} analysis "
+                    f"{offset + 1}/{len(batch)}: {filename}",
+                    flush=True,
+                )
+                part = process_file_streaming(local_path, source)
+                accumulator.update(part)
+                del part
+                shutil.rmtree(batch_dirs[offset], ignore_errors=True)
+                gc.collect()
+
+                remaining = shutil.disk_usage(stage_root).free
+                print(
+                    f"    file staging cleaned; free disk={remaining / (1024**3):.2f} GiB",
+                    flush=True,
+                )
+                if remaining < reserve_bytes:
+                    raise OSError(
+                        f"Free disk fell below the {args.disk_reserve_gb:.2f} GiB "
+                        f"reserve while processing batch {batch_number}; aborting."
+                    )
+        finally:
+            # Also remove partial downloads if any parallel transfer or analysis fails.
+            for one_file_dir in batch_dirs:
+                if one_file_dir.exists():
+                    shutil.rmtree(one_file_dir, ignore_errors=True)
+            gc.collect()
+
+        cursor += len(batch)
+
     return accumulator.to_frame(args.bootstrap, args.seed)
 
 
