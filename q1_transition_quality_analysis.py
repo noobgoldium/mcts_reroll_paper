@@ -37,10 +37,11 @@ SLOT_COLUMNS = [
     name for slot in range(4)
     for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
 ]
-KEY_COLUMNS = ["biscuit_id"]
 CHUNK_ROWS = 50_000
 BOOT_MAX_N = 20_000
 BOOT_BATCH = 100
+
+
 def _fixed_chunk_integrity(frame: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
     """Check mask stability and locked-slot values within a chunk."""
     grouped = frame.groupby("biscuit_id", sort=False)
@@ -311,7 +312,7 @@ def _plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: s
         ax.set_ylabel(ylabel)
         ax.set_xticks([0, 1, 2, 3, 4])
         ax.set_xlim(-0.2, 4.2)
-        if mean_col == "best_relative_goal_quality_mean":
+        if mean_col in ("last_relative_goal_quality_mean", "best_relative_goal_quality_mean"):
             ax.set_ylim(0, 1.02)
         ax.grid(alpha=0.25)
     handles, labels = [], []
