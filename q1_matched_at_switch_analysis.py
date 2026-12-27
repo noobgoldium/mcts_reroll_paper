@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from mcts_csv_schema import validate_header as validate_mcts_header
+from goal_quality import goal_quality_from_frame
 
 from analysis_io import write_analysis_csv
 
@@ -57,16 +58,16 @@ def aggregate_file(
     missing = set(REQUIRED) - set(header)
     if missing:
         raise ValueError(f"{path}: 필수 컬럼 누락 {sorted(missing)}")
+    slot_columns = [
+        name
+        for slot in range(4)
+        for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
+    ]
     fixed_columns = (
         ["fixed_slot_mask"]
         + (["fixed_slot_policy_version"] if "fixed_slot_policy_version" in header else [])
-        + [
-            name
-            for slot in range(4)
-            for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
-        ]
     ) if schema_kind == "fixed" else []
-    read_columns = REQUIRED + fixed_columns
+    read_columns = REQUIRED + slot_columns + fixed_columns
     df = pd.read_csv(path, usecols=read_columns)
     for col in read_columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -96,6 +97,9 @@ def aggregate_file(
 
     key = ["resource_tier", "goal_id", "biscuit_id"]
     df = df.sort_values(key + ["decision_step"], kind="stable").copy()
+    # Reconstruct continuous target quality from the four persisted slot option/value
+    # pairs. This is diagnostic-only and does not alter the historical MCTS reward.
+    df["goal_quality_progress"] = goal_quality_from_frame(df)
 
     # The fixed-slot generator records which physical positions were designated
     # as immutable. Audit old fixed CSVs because the historical general-reroll
@@ -137,10 +141,13 @@ def aggregate_file(
         df[f"previous_{column}"] = grouped[column].shift(1)
 
     last = df.groupby(key, sort=False).tail(1)
-    best_progress = df.groupby(key, sort=False)["progress"].max().rename("best_goal_progress_any")
+    grouped = df.groupby(key, sort=False)
+    best_progress = grouped["progress"].max().rename("best_goal_progress_any")
+    best_quality = grouped["goal_quality_progress"].max().rename("best_goal_quality_any")
     out = (
         last.set_index(key)
         .join(best_progress)
+        .join(best_quality)
         .reset_index()
     )
     if fixed_integrity is not None:
@@ -184,6 +191,8 @@ def aggregate_file(
     # Reconstruct the exact reward formula used by compute_reward() without rerunning MCTS.
     out["goal_progress"] = out["progress"].clip(0.0, 1.0)
     out["best_goal_progress"] = out["best_goal_progress_any"].clip(0.0, 1.0)
+    out["goal_quality"] = out["goal_quality_progress"].clip(0.0, 1.0)
+    out["best_goal_quality"] = out["best_goal_quality_any"].clip(0.0, 1.0)
     out["mcts_reward"] = (
         np.power(out["goal_progress"] * 2.0, 3.0)
         + (out["biscuit_score"] / 200.0) * 0.1
@@ -192,7 +201,7 @@ def aggregate_file(
         "matched_at_switch", "goal_achieved", "terminal_reason",
         "trajectory_complete", "underexplored_stop", "fixed_slot_integrity",
         "decision_step", "goal_progress",
-        "best_goal_progress", "mcts_reward",
+        "best_goal_progress", "goal_quality", "best_goal_quality", "mcts_reward",
         "bg_spent", "bl_spent", "biscuit_score",
     ]]
     out["matched_at_switch"] = out["matched_at_switch"].astype(int)
@@ -343,6 +352,8 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
         "fixed_slot_integrity": True,
         "trajectory_complete": True,
         "underexplored_stop": False,
+        "goal_quality": np.nan,
+        "best_goal_quality": np.nan,
     }
     for column, default in defaults.items():
         if column not in biscuits.columns:
@@ -427,6 +438,12 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                     "best_goal_progress_mean": nan,
                     "best_goal_progress_ci95_low": nan,
                     "best_goal_progress_ci95_high": nan,
+                    "goal_quality_mean": nan,
+                    "goal_quality_ci95_low": nan,
+                    "goal_quality_ci95_high": nan,
+                    "best_goal_quality_mean": nan,
+                    "best_goal_quality_ci95_low": nan,
+                    "best_goal_quality_ci95_high": nan,
                     "mcts_reward_mean": nan,
                     "mcts_reward_ci95_low": nan,
                     "mcts_reward_ci95_high": nan,
@@ -446,12 +463,16 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             score = part["biscuit_score"].to_numpy(dtype=float)
             goal_progress = part["goal_progress"].to_numpy(dtype=float)
             best_goal_progress = part["best_goal_progress"].to_numpy(dtype=float)
+            goal_quality = part["goal_quality"].to_numpy(dtype=float)
+            best_goal_quality = part["best_goal_quality"].to_numpy(dtype=float)
             mcts_reward = part["mcts_reward"].to_numpy(dtype=float)
 
             success_rate = float(np.mean(achieved))
             sr_lo, sr_hi = proportion_ci(achieved)
             progress_lo, progress_hi = bootstrap_ci(goal_progress, n_boot, rng)
             best_progress_lo, best_progress_hi = bootstrap_ci(best_goal_progress, n_boot, rng)
+            quality_lo, quality_hi = bootstrap_ci(goal_quality, n_boot, rng)
+            best_quality_lo, best_quality_hi = bootstrap_ci(best_goal_quality, n_boot, rng)
             reward_lo, reward_hi = bootstrap_ci(mcts_reward, n_boot, rng)
             bg_lo, bg_hi = bootstrap_ci(bg, n_boot, rng)
             bl_lo, bl_hi = bootstrap_ci(bl, n_boot, rng)
@@ -476,6 +497,9 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "partial_progress_count": int(np.count_nonzero(
                     (goal_progress > 0.0) & (goal_progress < 1.0)
                 )),
+                "partial_quality_count": int(np.count_nonzero(
+                    (goal_quality > 0.0) & (goal_quality < 1.0)
+                )),
                 "success_rate": success_rate,
                 "success_ci95_low": sr_lo,
                 "success_ci95_high": sr_hi,
@@ -485,6 +509,12 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "best_goal_progress_mean": float(np.mean(best_goal_progress)),
                 "best_goal_progress_ci95_low": max(0.0, best_progress_lo) if np.isfinite(best_progress_lo) else np.nan,
                 "best_goal_progress_ci95_high": min(1.0, best_progress_hi) if np.isfinite(best_progress_hi) else np.nan,
+                "goal_quality_mean": float(np.nanmean(goal_quality)) if np.isfinite(goal_quality).any() else np.nan,
+                "goal_quality_ci95_low": max(0.0, quality_lo) if np.isfinite(quality_lo) else np.nan,
+                "goal_quality_ci95_high": min(1.0, quality_hi) if np.isfinite(quality_hi) else np.nan,
+                "best_goal_quality_mean": float(np.nanmean(best_goal_quality)) if np.isfinite(best_goal_quality).any() else np.nan,
+                "best_goal_quality_ci95_low": max(0.0, best_quality_lo) if np.isfinite(best_quality_lo) else np.nan,
+                "best_goal_quality_ci95_high": min(1.0, best_quality_hi) if np.isfinite(best_quality_hi) else np.nan,
                 "mcts_reward_mean": float(np.mean(mcts_reward)),
                 "mcts_reward_ci95_low": reward_lo,
                 "mcts_reward_ci95_high": reward_hi,
@@ -540,6 +570,9 @@ def print_verdict(summary: pd.DataFrame) -> None:
         progress_a = float(a["goal_progress_mean"].iloc[0])
         progress_b = float(b["goal_progress_mean"].iloc[0])
         progress_diff = progress_b - progress_a
+        quality_a = float(a["goal_quality_mean"].iloc[0]) if "goal_quality_mean" in a else float("nan")
+        quality_b = float(b["goal_quality_mean"].iloc[0]) if "goal_quality_mean" in b else float("nan")
+        quality_diff = quality_b - quality_a
         if diff > 0.01:
             winner = "2매칭 전환 (성공률)"
         elif diff < -0.01:
@@ -562,7 +595,9 @@ def print_verdict(summary: pd.DataFrame) -> None:
             f"2매칭 완료 경로 달성률={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
             f"진행도={progress_b * 100:.2f}% "
             f"(완료 {int(b['biscuit_count'].iloc[0]):,}/{int(b['observed_biscuit_count'].iloc[0]):,}); "
-            f"진행도 차이={progress_diff * 100:+.2f}%p → {winner}"
+            f"진행도 차이={progress_diff * 100:+.2f}%p; "
+            f"연속 목표 품질={quality_a * 100:.2f}% vs {quality_b * 100:.2f}% "
+            f"(차이={quality_diff * 100:+.2f}%p) → {winner}"
         )
 
 def main():
