@@ -308,11 +308,10 @@ class TransitionAccumulator:
         if episodes.empty:
             return
         observed = episodes.loc[episodes["matched_at_switch"].ge(0)]
-        group_columns = [
-            "source", "resource_tier", "goal_id", "matched_at_switch"
-        ]
+        # Pool general and fixed_1 observations; source is not a grouping dimension.
+        group_columns = ["resource_tier", "goal_id", "matched_at_switch"]
         for key, part in observed.groupby(group_columns, sort=True):
-            key = (str(key[0]), int(key[1]), int(key[2]), int(key[3]))
+            key = (int(key[0]), int(key[1]), int(key[2]))
             state = self.groups.setdefault(key, {
                 "count": 0,
                 "goal_achieved_count": 0,
@@ -350,7 +349,7 @@ class TransitionAccumulator:
             return pd.DataFrame(columns=SUMMARY_COLUMNS)
         rng = np.random.default_rng(seed)
         rows = []
-        for (source, tier, goal, matched), state in sorted(self.groups.items()):
+        for (tier, goal, matched), state in sorted(self.groups.items()):
             last = state["last_quality"]
             best = state["best_quality"]
             relative_q = state["relative_q"]
@@ -360,7 +359,7 @@ class TransitionAccumulator:
             count = state["count"]
             rows.append({
                 "analysis_schema_version": 1,
-                "source": source,
+                "source": "combined",
                 "resource_tier": tier,
                 "goal_id": goal,
                 "matched_at_switch": matched,
@@ -400,49 +399,42 @@ def summarize(episodes: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
 
 def _plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: str,
                  ylabel: str, title: str, output_path: Path):
-    """Render grouped bars: within each goal/tier/switch-count cluster,
-    general and fixed_1 are adjacent bars rather than separate plots/lines.
-    """
-    sources = ("general", "fixed_1")
+    """Render pooled Q1 observations as tier-grouped bars; no source split."""
     fig, axes = plt.subplots(2, 5, figsize=(17, 7), squeeze=False, constrained_layout=True)
     tiers = sorted(int(value) for value in summary["resource_tier"].dropna().unique())
     switch_counts = sorted(int(value) for value in summary["matched_at_switch"].dropna().unique())
-    n_series = max(1, len(tiers) * len(sources))
+    n_tiers = max(1, len(tiers))
     total_width = 0.82
-    bar_width = total_width / n_series
+    bar_width = total_width / n_tiers
     palette = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-    colors = {"general": palette[0], "fixed_1": palette[1]}
 
     for goal in range(10):
         ax = axes.flat[goal]
         goal_rows = summary.loc[summary["goal_id"] == goal]
         for switch_count in switch_counts:
-            cluster_center = float(switch_count)
-            series_index = 0
-            for tier in tiers:
-                for source in sources:
-                    part = goal_rows.loc[
-                        (goal_rows["source"] == source)
-                        & (goal_rows["resource_tier"] == tier)
-                        & (goal_rows["matched_at_switch"] == switch_count)
-                    ]
-                    x = cluster_center - total_width / 2 + (series_index + 0.5) * bar_width
-                    series_index += 1
-                    if part.empty:
-                        continue
-                    row = part.iloc[0]
-                    y = float(row[mean_col])
-                    low = float(row[low_col])
-                    high = float(row[high_col])
-                    lower_error = max(0.0, y - low) if np.isfinite(low) else 0.0
-                    upper_error = max(0.0, high - y) if np.isfinite(high) else 0.0
-                    ax.bar(
-                        x, y, width=bar_width * 0.92,
-                        color=colors[source], edgecolor="black", linewidth=0.25,
-                        label=f"{source} T{tier}" if goal == 0 and switch_count == switch_counts[0] else None,
-                        yerr=np.array([[lower_error], [upper_error]]),
-                        capsize=1.5, error_kw={"elinewidth": 0.7},
-                    )
+            for tier_index, tier in enumerate(tiers):
+                part = goal_rows.loc[
+                    (goal_rows["resource_tier"] == tier)
+                    & (goal_rows["matched_at_switch"] == switch_count)
+                ]
+                if part.empty:
+                    continue
+                row = part.iloc[0]
+                y = float(row[mean_col])
+                low = float(row[low_col])
+                high = float(row[high_col])
+                lower_error = max(0.0, y - low) if np.isfinite(low) else 0.0
+                upper_error = max(0.0, high - y) if np.isfinite(high) else 0.0
+                x = (float(switch_count) - total_width / 2
+                     + (tier_index + 0.5) * bar_width)
+                ax.bar(
+                    x, y, width=bar_width * 0.92,
+                    color=palette[tier_index % len(palette)],
+                    edgecolor="black", linewidth=0.25,
+                    label=f"Tier {tier}" if goal == 0 and switch_count == switch_counts[0] else None,
+                    yerr=np.array([[lower_error], [upper_error]]),
+                    capsize=1.5, error_kw={"elinewidth": 0.7},
+                )
         ax.set_title(f"Goal {goal}")
         ax.set_xlabel("Matched slots at observed transition")
         ax.set_ylabel(ylabel)
@@ -461,7 +453,7 @@ def _plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: s
                 handles.append(handle)
                 labels.append(label)
     if handles:
-        fig.legend(handles, labels, loc="lower center", ncol=6, fontsize=7,
+        fig.legend(handles, labels, loc="lower center", ncol=5, fontsize=8,
                    bbox_to_anchor=(0.5, -0.025))
     fig.suptitle(title, fontsize=14, fontweight="bold")
     fig.savefig(output_path, dpi=180, bbox_inches="tight")
