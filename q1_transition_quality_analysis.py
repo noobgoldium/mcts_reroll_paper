@@ -63,15 +63,19 @@ def _fixed_chunk_integrity(frame: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame
     return by_biscuit, first_rows
 
 
-def process_file_streaming(path: str | Path, source: str) -> pd.DataFrame:
+def process_file_streaming(path, source: str) -> pd.DataFrame:
     """Reduce one raw trajectory CSV to compact per-biscuit records.
 
     A raw file is never loaded in full. Episode state is retained in a compact
     dictionary, so a biscuit spanning two CSV chunks is still handled correctly.
+    The input may be a local path or a seekable text file object.
     """
-    path = Path(path)
+    is_stream = hasattr(path, "read")
+    display_name = getattr(path, "name", "<remote stream>") if is_stream else Path(path).name
     kind = "general" if source == "general" else "fixed"
     header = pd.read_csv(path, nrows=0).columns.tolist()
+    if is_stream:
+        path.seek(0)
     validate_header(
         header, kind, str(path),
         allow_legacy_fixed=(kind == "fixed" and "fixed_slot_policy_version" not in header),
@@ -202,7 +206,7 @@ def process_file_streaming(path: str | Path, source: str) -> pd.DataFrame:
     episodes["transition_observed"] = episodes["matched_at_switch"].ge(0)
     episodes = episodes.loc[episodes["transition_observed"]].copy()
     print(
-        f"  {path.name}: observed transitions={len(episodes):,}; "
+        f"  {display_name}: observed transitions={len(episodes):,}; "
         f"no-transition excluded={len(states) - len(episodes):,}",
         flush=True,
     )
@@ -373,7 +377,7 @@ def run_local(args) -> pd.DataFrame:
 
 
 def run_huggingface(args) -> pd.DataFrame:
-    from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub import HfApi, HfFileSystem, hf_hub_download
 
     token = os.environ.get("HF_TOKEN")
     api = HfApi(token=token)
@@ -417,53 +421,66 @@ def run_huggingface(args) -> pd.DataFrame:
         size = info_by_path.get(filename, 0)
         free = shutil.disk_usage(stage_root).free
         required = reserve_bytes + int(size * args.disk_safety_factor)
+        can_download = free >= required
         print(
             f"[{index}/{len(matches)}] {filename} "
             f"(remote={size / (1024**3):.2f} GiB, free={free / (1024**3):.2f} GiB, "
-            f"required≈{required / (1024**3):.2f} GiB)",
+            f"download_threshold≈{required / (1024**3):.2f} GiB)",
             flush=True,
         )
-        if size and free < required:
+        if free < reserve_bytes:
             raise OSError(
-                f"Insufficient disk before download: {filename} needs about "
-                f"{required / (1024**3):.2f} GiB including reserve; "
-                f"only {free / (1024**3):.2f} GiB free."
-            )
-        # Use a dedicated local_dir, not the global HF blob cache followed by
-        # copy2(). Remove the entire staging directory after each file.
-        one_file_dir = stage_root / f"file_{index:03d}"
-        if one_file_dir.exists():
-            shutil.rmtree(one_file_dir)
-        one_file_dir.mkdir(parents=True)
-        local_path = None
-        try:
-            local_path = Path(hf_hub_download(
-                repo_id=args.repo_id,
-                repo_type="dataset",
-                filename=filename,
-                token=token,
-                local_dir=str(one_file_dir),
-            ))
-            free_after_download = shutil.disk_usage(stage_root).free
-            if free_after_download < reserve_bytes:
-                raise OSError(
-                    f"Free disk fell below the {args.disk_reserve_gb:.2f} GiB "
-                    f"reserve after downloading {filename}; cleaning staging and aborting."
-                )
-            part = process_file_streaming(local_path, source)
-            if not part.empty:
-                pieces.append(part)
-            del part
-        finally:
-            if one_file_dir.exists():
-                shutil.rmtree(one_file_dir, ignore_errors=True)
-            gc.collect()
-            remaining = shutil.disk_usage(stage_root).free
-            print(
-                f"  cleaned staging; free disk={remaining / (1024**3):.2f} GiB",
-                flush=True,
+                f"Disk reserve reached before processing {filename}: "
+                f"{free / (1024**3):.2f} GiB free; reserve={args.disk_reserve_gb:.2f} GiB."
             )
 
+        if can_download:
+            # Dedicated local_dir avoids the global Hub blob cache + copy2().
+            # Remove the whole staging directory after each file.
+            one_file_dir = stage_root / f"file_{index:03d}"
+            if one_file_dir.exists():
+                shutil.rmtree(one_file_dir)
+            one_file_dir.mkdir(parents=True)
+            try:
+                local_path = Path(hf_hub_download(
+                    repo_id=args.repo_id,
+                    repo_type="dataset",
+                    filename=filename,
+                    token=token,
+                    local_dir=str(one_file_dir),
+                ))
+                free_after_download = shutil.disk_usage(stage_root).free
+                if free_after_download < reserve_bytes:
+                    raise OSError(
+                        f"Free disk fell below the {args.disk_reserve_gb:.2f} GiB "
+                        f"reserve after downloading {filename}; cleaning staging and aborting."
+                    )
+                part = process_file_streaming(local_path, source)
+                if not part.empty:
+                    pieces.append(part)
+                del part
+            finally:
+                if one_file_dir.exists():
+                    shutil.rmtree(one_file_dir, ignore_errors=True)
+                gc.collect()
+        else:
+            # Oversized files are read over fsspec in bounded chunks without
+            # materializing the full multi-GB CSV on the runner's disk.
+            print("  local download skipped; processing remote stream", flush=True)
+            fs = HfFileSystem(token=token, block_size=8 * 1024 * 1024)
+            remote_path = f"datasets/{args.repo_id}/{filename}"
+            with fs.open(remote_path, "r") as remote_file:
+                part = process_file_streaming(remote_file, source)
+                if not part.empty:
+                    pieces.append(part)
+                del part
+            gc.collect()
+
+        remaining = shutil.disk_usage(stage_root).free
+        print(
+            f"  file staging cleaned; free disk={remaining / (1024**3):.2f} GiB",
+            flush=True,
+        )
     if not pieces:
         return pd.DataFrame()
     return pd.concat(pieces, ignore_index=True)
