@@ -400,43 +400,63 @@ def summarize(episodes: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
 
 def _plot_metric(summary: pd.DataFrame, mean_col: str, low_col: str, high_col: str,
                  ylabel: str, title: str, output_path: Path):
+    """Render grouped bars: within each goal/tier/switch-count cluster,
+    general and fixed_1 are adjacent bars rather than separate plots/lines.
+    """
     sources = ("general", "fixed_1")
     fig, axes = plt.subplots(2, 5, figsize=(17, 7), squeeze=False, constrained_layout=True)
-    markers = {"general": "o", "fixed_1": "s"}
-    tiers = sorted(summary["resource_tier"].unique())
+    tiers = sorted(int(value) for value in summary["resource_tier"].dropna().unique())
+    switch_counts = sorted(int(value) for value in summary["matched_at_switch"].dropna().unique())
+    n_series = max(1, len(tiers) * len(sources))
+    total_width = 0.82
+    bar_width = total_width / n_series
+    colors = {"general": "#4C78A8", "fixed_1": "#F58518"}
+
     for goal in range(10):
         ax = axes.flat[goal]
         goal_rows = summary.loc[summary["goal_id"] == goal]
-        for source in sources:
+        for switch_count in switch_counts:
+            cluster_center = float(switch_count)
+            series_index = 0
             for tier in tiers:
-                part = goal_rows.loc[
-                    (goal_rows["source"] == source) &
-                    (goal_rows["resource_tier"] == tier)
-                ].sort_values("matched_at_switch")
-                if part.empty:
-                    continue
-                x = part["matched_at_switch"].to_numpy(float)
-                y = part[mean_col].to_numpy(float)
-                low = part[low_col].to_numpy(float)
-                high = part[high_col].to_numpy(float)
-                yerr = np.vstack([np.maximum(0.0, y - low), np.maximum(0.0, high - y)])
-                ax.errorbar(
-                    x, y, yerr=yerr, marker=markers[source], linestyle="-",
-                    linewidth=0.9, markersize=3, label=f"{source} T{tier}",
-                )
+                for source in sources:
+                    part = goal_rows.loc[
+                        (goal_rows["source"] == source)
+                        & (goal_rows["resource_tier"] == tier)
+                        & (goal_rows["matched_at_switch"] == switch_count)
+                    ]
+                    x = cluster_center - total_width / 2 + (series_index + 0.5) * bar_width
+                    series_index += 1
+                    if part.empty:
+                        continue
+                    row = part.iloc[0]
+                    y = float(row[mean_col])
+                    low = float(row[low_col])
+                    high = float(row[high_col])
+                    lower_error = max(0.0, y - low) if np.isfinite(low) else 0.0
+                    upper_error = max(0.0, high - y) if np.isfinite(high) else 0.0
+                    ax.bar(
+                        x, y, width=bar_width * 0.92,
+                        color=colors[source], edgecolor="black", linewidth=0.25,
+                        label=f"{source} T{tier}" if goal == 0 and switch_count == switch_counts[0] else None,
+                        yerr=np.array([[lower_error], [upper_error]]),
+                        capsize=1.5, error_kw={"elinewidth": 0.7},
+                    )
         ax.set_title(f"Goal {goal}")
         ax.set_xlabel("Matched slots at observed transition")
         ax.set_ylabel(ylabel)
-        ax.set_xticks([0, 1, 2, 3, 4])
-        ax.set_xlim(-0.2, 4.2)
+        ax.set_xticks(switch_counts)
+        ax.set_xlim(min(switch_counts, default=0) - 0.6, max(switch_counts, default=4) + 0.6)
         if mean_col in ("last_relative_goal_quality_mean", "best_relative_goal_quality_mean"):
             ax.set_ylim(0, 1.02)
-        ax.grid(alpha=0.25)
+        ax.grid(axis="y", alpha=0.25)
+        ax.set_axisbelow(True)
+
     handles, labels = [], []
     for ax in axes.flat:
         current_handles, current_labels = ax.get_legend_handles_labels()
         for handle, label in zip(current_handles, current_labels):
-            if label not in labels:
+            if label and label not in labels:
                 handles.append(handle)
                 labels.append(label)
     if handles:
