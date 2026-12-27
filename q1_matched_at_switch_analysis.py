@@ -222,18 +222,24 @@ def _load_source_records(
 
     frames = []
     for i, path in enumerate(files, 1):
+        legacy_fixed = False
         if schema_kind == "fixed":
             header = pd.read_csv(path, nrows=0).columns.tolist()
-            if "fixed_slot_policy_version" not in header:
+            legacy_fixed = "fixed_slot_policy_version" not in header
+            if legacy_fixed:
                 print(
-                    f"  {source}: 구버전 fixed CSV 제외 "
-                    f"({os.path.basename(path)}); 수정된 엔진으로 재생성 필요",
+                    f"  {source}: 구버전 fixed CSV 무결성 사후검사 "
+                    f"({os.path.basename(path)})",
                     flush=True,
                 )
-                continue
-        # A new-schema file with a bad policy version is corruption, not legacy;
-        # aggregate_file must raise rather than silently skipping it.
-        frame = aggregate_file(path, schema_kind=schema_kind)
+        # Legacy fixed files are accepted only with the exact known legacy
+        # header. aggregate_file independently audits that locked slots never
+        # changed; invalid episodes are excluded from Q1 aggregation.
+        frame = aggregate_file(
+            path,
+            schema_kind=schema_kind,
+            allow_legacy_fixed=legacy_fixed,
+        )
         frame["source"] = source
         frames.append(frame)
         print(
