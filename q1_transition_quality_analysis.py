@@ -207,7 +207,7 @@ def process_file_streaming(path, source: str) -> pd.DataFrame:
 
     if not states:
         return pd.DataFrame()
-    episodes = pd.DataFrame.from_records(states.values())
+    episodes = pd.DataFrame.from_records(list(states.values()))
     episodes["source"] = source
     episodes["relative_goal_q"] = (
         np.power(2.0 * episodes["last_relative_goal_quality"].clip(0.0, 1.0), 3.0)
