@@ -2,7 +2,7 @@
 """
 CSV → Parquet 전처리 (슬롯 상태 + 행동별 MCTS 가치 보존).
 
-merged_v3/ 폴더의 v3 CSV를 읽어 parquet_v3/ 폴더에 그룹별로 저장한다.
+merged_v3/ 폴더의 raw schema v4 CSV를 읽어 parquet_v3/ 폴더에 저장한다.
 
 출력 파일:
   <out-dir>/baseline.parquet   — biscuit_tier_*_goal_*_merged.csv
@@ -12,7 +12,7 @@ merged_v3/ 폴더의 v3 CSV를 읽어 parquet_v3/ 폴더에 그룹별로 저장�
 컬럼 구성
   [기존 11열]  state_*_mean, resource_tier, goal_id, best_action, biscuit_id,
                state_samples, terminal_reason  (이름/dtype 불변: 기존 q1_classifier 호환)
-  [전역]       progress, budget_g, budget_l, tier_0..4, opt0..11_tier
+  [전역]       progress, goal_quality_progress, budget_g, budget_l, tier_0..4, opt0..11_tier
   [슬롯]       slot{0..3}_{opt_idx,value,tier,matched}
   [행동 가치]  best_q, q_general, q_light_0..3, q_stop  (무효 = NaN)
                visits_general, visits_light_0..3, visits_stop, legal_mask

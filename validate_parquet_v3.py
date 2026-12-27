@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed unless every Parquet shard was created from merged_v3 schema v3."""
+"""Fail closed unless every Parquet shard was created from merged_v3 schema v4."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-PARQUET_SCHEMA_VERSION = b"3"
+PARQUET_SCHEMA_VERSION = b"4"
 
 
 def validate_file(path: Path) -> dict:
@@ -19,7 +19,7 @@ def validate_file(path: Path) -> dict:
         raise ValueError(
             f"{path}: incompatible Parquet metadata; "
             f"mcts_csv_schema_version={raw_version!r}, "
-            f"parquet_schema_version={parquet_version!r}; expected b'3'. "
+            f"parquet_schema_version={parquet_version!r}; expected b'4'. "
             "Re-download merged_v3 and run preprocess.py into parquet_v3."
         )
     names = set(schema.names)

@@ -15,6 +15,8 @@ def _record(source, biscuit_id, switch, success):
         "goal_progress": 1.0 if success else 0.5,
         "best_goal_progress": 1.0 if success else 0.5,
         "mcts_reward": 8.0 if success else 1.0,
+        "reward_version": 1,
+        "goal_quality_progress": np.nan,
         "trajectory_complete": True,
         "underexplored_stop": False,
         "fixed_slot_integrity": True,

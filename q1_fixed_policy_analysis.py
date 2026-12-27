@@ -114,7 +114,7 @@ def analyze_fixed(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFram
         rows.append({
             "resource_tier": int(tier),
             "goal_id": int(goal),
-            "comparison_group": comparison_group,
+            "comparison_group": f"{comparison_group}_reward_v{reward_version}",
             "reward_version": int(reward_version),
             "group_label": f"{comparison_group} fixed-slot cohort (reward v{reward_version})",
             "biscuit_count": len(group),

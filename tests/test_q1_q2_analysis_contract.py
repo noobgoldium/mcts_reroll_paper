@@ -38,6 +38,10 @@ def _q1_rows():
             "goal_progress_mean": 0.60 if group == "switch_1" else 0.75,
             "goal_progress_ci95_low": 0.56 if group == "switch_1" else 0.71,
             "goal_progress_ci95_high": 0.64 if group == "switch_1" else 0.79,
+            "goal_quality_progress_mean": 0.55 if group == "switch_1" else 0.70,
+            "goal_quality_progress_ci95_low": 0.51 if group == "switch_1" else 0.66,
+            "goal_quality_progress_ci95_high": 0.59 if group == "switch_1" else 0.74,
+            "reward_version": 2,
             "best_goal_progress_mean": 0.70 if group == "switch_1" else 0.82,
             "best_goal_progress_ci95_low": 0.66 if group == "switch_1" else 0.78,
             "best_goal_progress_ci95_high": 0.74 if group == "switch_1" else 0.86,
@@ -145,6 +149,7 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
         row = {column: "0" for column in header}
         row.update({
             "progress": str(progress),
+            "goal_quality_progress": str(progress),
             "goal_id": "0",
             "resource_tier": "0",
             "biscuit_id": "77",
@@ -166,16 +171,48 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
     assert len(biscuits) == 1
     assert biscuits.loc[0, "goal_progress"] == pytest.approx(0.75)
     assert biscuits.loc[0, "best_goal_progress"] == pytest.approx(0.75)
-    # compute_reward = (2 * progress)^3 + (biscuit_score / 200) * 0.1
-    assert biscuits.loc[0, "mcts_reward"] == pytest.approx(3.435)
+    # reward-v2 = 8 * goal_quality_progress + completion_bonus + score_bonus
+    assert biscuits.loc[0, "mcts_reward"] == pytest.approx(6.06)
 
     biscuits["source"] = "general"
     summary = analyze(biscuits, n_boot=0, seed=42)
     assert int(summary.loc[0, "success_count"]) == 0
     assert int(summary.loc[0, "partial_progress_count"]) == 1
     assert summary.loc[0, "goal_progress_mean"] == pytest.approx(0.75)
-    assert summary.loc[0, "mcts_reward_mean"] == pytest.approx(3.435)
+    assert summary.loc[0, "goal_quality_progress_mean"] == pytest.approx(0.75)
+    assert int(summary.loc[0, "reward_version"]) == 2
+    assert summary.loc[0, "mcts_reward_mean"] == pytest.approx(6.06)
 
+
+
+def test_q1_reward_v2_awards_fractional_credit_below_required_tier(tmp_path):
+    import csv
+
+    path = tmp_path / "biscuit_tier_0_goal_0.csv"
+    header = expected_header("general")
+    row = {column: "0" for column in header}
+    row.update({
+        "progress": "0.0",
+        "goal_quality_progress": "0.5",
+        "goal_id": "0",
+        "resource_tier": "0",
+        "biscuit_id": "101",
+        "matched_at_switch": "1",
+        "goal_achieved": "0",
+        "terminal_reason": "2",
+        "decision_step": "0",
+        "biscuit_score": "120",
+    })
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerow(row)
+
+    result = aggregate_file(str(path), schema_kind="general")
+    assert result.loc[0, "goal_progress"] == pytest.approx(0.0)
+    assert result.loc[0, "goal_quality_progress"] == pytest.approx(0.5)
+    assert int(result.loc[0, "reward_version"]) == 2
+    assert result.loc[0, "mcts_reward"] == pytest.approx(4.06)
 
 def test_q1_analysis_excludes_censored_search_paths(tmp_path):
     import csv
@@ -233,6 +270,7 @@ def test_q1_terminal_stop_is_censored_when_legal_continuation_was_unvisited(tmp_
         decision = {column: "0" for column in header}
         decision.update({
             "progress": "0.25",
+            "goal_quality_progress": "0.5",
             "goal_id": "0",
             "resource_tier": "0",
             "biscuit_id": str(biscuit_id),
@@ -340,7 +378,7 @@ def test_q1_loader_skips_legacy_fixed_csv_without_enforcement_version(tmp_path):
 def test_fixed_header_legacy_compatibility_is_explicit_opt_in():
     assert validate_header(
         LEGACY_FIXED_HEADER, "fixed", "legacy-fixed.csv",
-        allow_legacy_fixed=True,
+        allow_legacy_fixed=True, allow_legacy_reward=True,
     ) == LEGACY_FIXED_HEADER
     with pytest.raises(ValueError, match="header mismatch"):
         validate_header(LEGACY_FIXED_HEADER, "fixed", "legacy-fixed.csv")
@@ -375,7 +413,8 @@ def test_q1_fixed2_legacy_aggregate_requires_explicit_opt_in(tmp_path):
     with pytest.raises(ValueError, match="header mismatch"):
         aggregate_file(str(path), schema_kind="fixed")
     frame = aggregate_file(
-        str(path), schema_kind="fixed", allow_legacy_fixed=True
+        str(path), schema_kind="fixed",
+        allow_legacy_fixed=True, allow_legacy_reward=True,
     )
     assert bool(frame.loc[0, "fixed_slot_integrity"]) is True
 
