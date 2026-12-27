@@ -1,4 +1,4 @@
-name: Q1 Transition Analysis (general + fixed_1 + fixed_2)
+name: Q1 Transition Analysis (optional fixed_2)
 
 on:
   workflow_dispatch:
@@ -23,6 +23,11 @@ on:
         required: true
         default: "2"
         type: string
+      include_fixed2:
+        description: "Include fixed_2 trajectories in the pooled analysis"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -58,6 +63,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out/tiers raw_staging
+          FIXED2_ARGS=()
+          if [[ "${{ inputs.include_fixed2 }}" != "true" ]]; then
+            FIXED2_ARGS+=(--no-fixed2)
+          fi
+          echo "Include fixed_2: ${{ inputs.include_fixed2 }}"
           for T in 0 1 2 3 4; do
             echo "=== tier $T ==="
             python q1_transition_quality_analysis.py \
@@ -69,6 +79,7 @@ jobs:
               --output "out/tiers/q1_transition_quality_t${T}.csv" \
               --bootstrap "${{ inputs.bootstrap }}" \
               --seed "${{ inputs.seed }}" \
+              "${FIXED2_ARGS[@]}" \
               --no-plots
             rm -rf raw_staging/*
             df -h .
@@ -94,7 +105,7 @@ jobs:
           print(f"Combined {len(files)} tier summaries: {len(frame)} groups")
           print("Sources:", sorted(frame["source"].unique().tolist()))
           if set(frame["source"].unique()) != {"combined"}:
-              raise SystemExit("Q1 summaries must pool general, fixed_1, and fixed_2 into source=combined")
+              raise SystemExit("Q1 summaries must pool all selected sources into source=combined")
           PY
           python q1_transition_quality_analysis.py --plot-summary out/q1_transition_quality.csv
 
