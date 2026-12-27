@@ -560,18 +560,18 @@ def print_verdict(summary: pd.DataFrame) -> None:
             or int(b["biscuit_count"].iloc[0]) == 0
         ):
             a_text = (
-                f"{int(a['biscuit_count'].iloc[0])}/"
-                f"{int(a['observed_biscuit_count'].iloc[0])}"
+                f"{int(a['observed_biscuit_count'].iloc[0])} observed "
+                f"(censored={int(a['incomplete_count'].iloc[0])})"
                 if not a.empty else "0/0"
             )
             b_text = (
-                f"{int(b['biscuit_count'].iloc[0])}/"
-                f"{int(b['observed_biscuit_count'].iloc[0])}"
+                f"{int(b['observed_biscuit_count'].iloc[0])} observed "
+                f"(censored={int(b['incomplete_count'].iloc[0])})"
                 if not b.empty else "0/0"
             )
             print(
                 f"source={source} tier={tier} goal={goal}: "
-                f"완료 표본 부족 (switch_1={a_text}, switch_2={b_text})"
+                f"전환 표본 부족 (switch_1={a_text}, switch_2={b_text})"
             )
             continue
 
@@ -600,12 +600,12 @@ def print_verdict(summary: pd.DataFrame) -> None:
         b_n = int(b["biscuit_count"].iloc[0])
         print(
             f"source={source} tier={tier} goal={goal}: "
-            f"1매칭 완료 경로 달성률={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
+            f"1매칭 전환 표본 관측 달성률={sr_a * 100:.4f}% ({a_count:,}/{a_n:,}), "
             f"진행도={progress_a * 100:.2f}% "
-            f"(완료 {int(a['biscuit_count'].iloc[0]):,}/{int(a['observed_biscuit_count'].iloc[0]):,}); "
-            f"2매칭 완료 경로 달성률={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
+            f"(완료 경로 {a_n - int(a['incomplete_count'].iloc[0]):,}/{a_n:,}); "
+            f"2매칭 전환 표본 관측 달성률={sr_b * 100:.4f}% ({b_count:,}/{b_n:,}), "
             f"진행도={progress_b * 100:.2f}% "
-            f"(완료 {int(b['biscuit_count'].iloc[0]):,}/{int(b['observed_biscuit_count'].iloc[0]):,}); "
+            f"(완료 경로 {b_n - int(b['incomplete_count'].iloc[0]):,}/{b_n:,}); "
             f"진행도 차이={progress_diff * 100:+.2f}%p; "
             f"연속 목표 품질={quality_a * 100:.2f}% vs {quality_b * 100:.2f}% "
             f"(차이={quality_diff * 100:+.2f}%p) → {winner}"
@@ -626,7 +626,7 @@ def main():
     summary = analyze(biscuits, args.bootstrap, args.seed)
 
     if summary.empty:
-        print("실제 switch_1/switch_2 표본이 없어 Q1 요약 파일 생성을 건너뜁니다.")
+        print("실제 switch_1/switch_2 전환 표본이 없어 Q1 요약 파일 생성을 건너뜁니다.")
         return
 
     write_analysis_csv(
