@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Shared, versioned CSV contract for Q1/Q2 summaries and plotting.
 
-Schema v2 keeps experiment identity explicit. Legacy summaries are accepted only
-through the documented compatibility adapters in the readers below.
+Q1 uses schema v2; pooled Q2 GO/STOP curves use schema v4. Legacy summaries are
+accepted only through the documented compatibility adapters in the readers below.
 """
 from __future__ import annotations
 
@@ -35,9 +35,10 @@ Q2_REQUIRED = Q2_REQUIRED_COMMON
 
 
 
-def feynman_threshold(n):
-    n = np.asarray(n, dtype=np.float64)
-    root = np.sqrt(np.maximum(n, 0.0))
+def feynman_threshold(resource_ratio):
+    """Ratio-standardized Feynman reference t(r)=sqrt(r)/(sqrt(r)+1)."""
+    ratio = np.asarray(resource_ratio, dtype=np.float64)
+    root = np.sqrt(np.maximum(ratio, 0.0))
     return root / (root + 1.0)
 
 
