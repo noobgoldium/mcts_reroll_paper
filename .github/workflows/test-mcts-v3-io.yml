@@ -3,6 +3,7 @@ name: Validate merged_v3 end-to-end contracts
 on:
   push:
     branches:
+      - main
       - fix/merged-v3-end-to-end-compat
     paths:
       - "mcts_engine.cpp"
