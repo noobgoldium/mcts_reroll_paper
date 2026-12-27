@@ -143,6 +143,53 @@ def _default_sources(csv_dir):
     return [(csv_dir, "biscuit_tier_*_goal_*_merged.csv", "general")]
 
 
+def _legacy_fixed1_integrity_mask(frame):
+    """Return rows belonging to episodes whose locked slots stayed immutable.
+
+    Older fixed_1 files lack fixed_slot_policy_version, but still persist the
+    fixed_slot_mask and all slot states. Validate the actual trajectory rather
+    than discarding every legacy file or trusting its filename.
+    """
+    required = set(IDENTITY + ["decision_step", "fixed_slot_mask"])
+    for slot in range(4):
+        required.update({f"slot{slot}_opt_idx", f"slot{slot}_value"})
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError(f"legacy fixed_1 integrity audit missing columns: {missing}")
+
+    ordered = frame.sort_values(IDENTITY + ["decision_step"], kind="stable").copy()
+    grouped = ordered.groupby(IDENTITY, sort=False, dropna=False)
+    mask_first = grouped["fixed_slot_mask"].transform("first")
+    valid = (
+        pd.to_numeric(ordered["fixed_slot_mask"], errors="coerce").notna()
+        & pd.to_numeric(ordered["fixed_slot_mask"], errors="coerce").eq(mask_first)
+    )
+    for slot in range(4):
+        bit_locked = (pd.to_numeric(mask_first, errors="coerce").fillna(0).astype("int64")
+                      & (1 << slot)).ne(0)
+        initial_opt = grouped[f"slot{slot}_opt_idx"].transform("first")
+        initial_value = grouped[f"slot{slot}_value"].transform("first")
+        current_opt = pd.to_numeric(ordered[f"slot{slot}_opt_idx"], errors="coerce")
+        current_value = pd.to_numeric(ordered[f"slot{slot}_value"], errors="coerce")
+        same = current_opt.eq(initial_opt) & np.isclose(
+            current_value.to_numpy(dtype=float),
+            pd.to_numeric(initial_value, errors="coerce").to_numpy(dtype=float),
+            rtol=0.0, atol=1e-5, equal_nan=False,
+        )
+        valid &= ~bit_locked | same
+
+    episode_valid = valid.groupby(
+        [ordered[column] for column in IDENTITY], sort=False, dropna=False
+    ).transform("all")
+    rejected = int(ordered.loc[~episode_valid, IDENTITY].drop_duplicates().shape[0])
+    if rejected:
+        print(
+            f"  legacy fixed_1 무결성 실패 episode {rejected:,}건 제외",
+            flush=True,
+        )
+    return episode_valid.reindex(frame.index, fill_value=False)
+
+
 def load_slot_events(sources):
     """sources: [(csv_dir, filename_glob, source_label), ...].
 
@@ -172,16 +219,9 @@ def load_slot_events(sources):
                 schema_kind == "fixed"
                 and "fixed_slot_policy_version" not in header
             )
-            if legacy_fixed and source_label == "fixed_1":
-                print(
-                    f"  Q2 제외: 구버전 fixed_1 CSV {os.path.basename(path)} "
-                    "(MCTS 내부 고정 슬롯 보장 없음)",
-                    flush=True,
-                )
-                continue
             validate_mcts_header(
                 header, schema_kind, path,
-                allow_legacy_fixed=(legacy_fixed and source_label == "fixed_2"),
+                allow_legacy_fixed=legacy_fixed,
             )
             missing = sorted(expected - set(header))
             if missing:
@@ -192,6 +232,9 @@ def load_slot_events(sources):
             file_usecols = usecols + (
                 ["fixed_slot_policy_version"]
                 if "fixed_slot_policy_version" in header else []
+            ) + (
+                ["fixed_slot_mask"]
+                if legacy_fixed and source_label == "fixed_1" else []
             )
             frame = pd.read_csv(path, usecols=file_usecols)
             if "fixed_slot_policy_version" in frame.columns:
@@ -203,6 +246,22 @@ def load_slot_events(sources):
                         f"{path}: unsupported fixed_slot_policy_version values "
                         f"{sorted(versions.dropna().unique().tolist())}"
                     )
+            if legacy_fixed and source_label == "fixed_1":
+                keep = _legacy_fixed1_integrity_mask(frame)
+                before = frame[IDENTITY].drop_duplicates().shape[0]
+                frame = frame.loc[keep].copy()
+                after = frame[IDENTITY].drop_duplicates().shape[0]
+                print(
+                    f"  legacy fixed_1 감사 통과 episode: {after:,}/{before:,}",
+                    flush=True,
+                )
+                if frame.empty:
+                    print(
+                        f"  Q2 제외: {os.path.basename(path)}의 legacy fixed_1 "
+                        "episode가 고정 슬롯 무결성 검사를 통과하지 못함",
+                        flush=True,
+                    )
+                    continue
             # Reconstruct total goal quality once per saved state row, then
             # carry it into each Q2 slot-match event from that state.
             frame["goal_quality_progress"] = goal_quality_from_frame(frame)
