@@ -2,7 +2,7 @@
 
 ## 분석 데이터
 
-이 분석은 general과 fixed_1 trajectory CSV만 사용한다. fixed_2와 paired 정책 비교용 q1_compare는 입력하지 않는다. 원본 C++ 및 데이터 파일은 수정하지 않는다.
+이 분석은 general과 fixed_1 trajectory CSV를 모두 사용해 하나의 표본 집단으로 통합한다. source는 통계 그룹 키에서 제외하며 결과 source 값은 combined다. fixed_2와 paired 정책 비교용 q1_compare는 입력하지 않는다. 원본 C++ 및 데이터 파일은 수정하지 않는다.
 
 ## 표본 포함 규칙
 
@@ -10,7 +10,7 @@
 - matched_at_switch = 0..4: 세션 전환이 기록된 표본이므로 모두 포함한다. 일반도우 고갈에 의한 강제 전환이나 초기 상태부터 빛도우 세션인 표본도 전환 필드가 기록되어 있으면 보존한다.
 - 목표 달성 여부(goal_achieved)와 경로 완료 여부(terminal_reason)는 표본 포함 조건이 아니다.
 - 목표 달성 수, 완료 경로 수, fixed_1 고정 슬롯 무결성 위반 수는 결과 CSV에 진단값으로 별도 기록한다. fixed_1의 무결성 위반 표본도 전환이 확인되면 표본 집계에서는 제외하지 않는다.
-- 모든 통계는 출처(general/fixed_1), 자원 티어, 목표, 전환 시 매칭 슬롯 수별로 분리한다. 무작위 배정 인과 효과가 아니라 관측 경로의 조건부 비교다.
+- general과 fixed_1 표본은 출처 구분 없이 통합하며, 모든 통계는 자원 티어, 목표, 전환 시 매칭 슬롯 수별로 계산한다. 무작위 배정 인과 효과가 아니라 관측 경로의 조건부 비교다.
 
 ## 상대 목표 품질 및 Q 재계산
 
@@ -49,6 +49,6 @@ GitHub Actions의 Q1 Transition Analysis (general + fixed_1)를 실행한다. bo
 - out/q1_relative_goal_quality.png: 마지막 관측 상태의 상대 목표 품질(그룹 막대그래프)
 - out/q1_recalculated_q.png: 마지막 관측 상태의 재계산 상대 Q proxy(그룹 막대그래프)
 
-두 그래프 모두 목표별 패널에서 전환 시 매칭 슬롯 수를 x축으로 두고, 동일한 tier·goal·전환 슬롯 수 안에서 general과 fixed_1을 나란한 막대로 비교한다. general과 fixed_1을 별도 그래프로 분리하거나 꺾은선으로 연결하지 않는다.
+두 그래프 모두 목표별 패널에서 전환 시 매칭 슬롯 수를 x축으로 두고, 동일한 tier·goal·전환 슬롯 수에 속한 general과 fixed_1의 모든 표본을 먼저 통합한 뒤 티어별 막대 하나로 표시한다. 출처별 막대나 범례는 두지 않는다.
 
 원본 MCTS CSV, C++ 엔진, Parquet 파일은 이 분석에서 수정하지 않는다.
