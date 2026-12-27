@@ -133,6 +133,8 @@ def process_file_streaming(path: str | Path, source: str) -> pd.DataFrame:
                     "bg_spent": float(last["bg_spent"]),
                     "bl_spent": float(last["bl_spent"]),
                     "progress": float(last["progress"]),
+                    "last_relative_goal_quality": float(last["goal_quality"]),
+                    "score_at_last_observed": float(last["biscuit_score"]),
                     "last_step": float(last["decision_step"]),
                     "best_relative_goal_quality": float(best["goal_quality"]),
                     "score_at_best_quality": float(best["biscuit_score"]),
@@ -169,6 +171,8 @@ def process_file_streaming(path: str | Path, source: str) -> pd.DataFrame:
                     "bg_spent": float(last["bg_spent"]),
                     "bl_spent": float(last["bl_spent"]),
                     "progress": float(last["progress"]),
+                    "last_relative_goal_quality": float(last["goal_quality"]),
+                    "score_at_last_observed": float(last["biscuit_score"]),
                     "last_step": float(last["decision_step"]),
                 })
             if float(best["goal_quality"]) > current["best_relative_goal_quality"]:
@@ -191,8 +195,8 @@ def process_file_streaming(path: str | Path, source: str) -> pd.DataFrame:
     episodes = pd.DataFrame.from_records(states.values())
     episodes["source"] = source
     episodes["relative_goal_q"] = (
-        np.power(2.0 * episodes["best_relative_goal_quality"].clip(0.0, 1.0), 3.0)
-        + (episodes["score_at_best_quality"] / 200.0) * 0.1
+        np.power(2.0 * episodes["last_relative_goal_quality"].clip(0.0, 1.0), 3.0)
+        + (episodes["score_at_last_observed"] / 200.0) * 0.1
     )
     episodes["trajectory_complete"] = episodes["terminal_reason"].isin([1, 2])
     episodes["transition_observed"] = episodes["matched_at_switch"].ge(0)
@@ -235,10 +239,12 @@ def summarize(episodes: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     rows = []
     group_columns = ["source", "resource_tier", "goal_id", "matched_at_switch"]
     for (source, tier, goal, matched), part in observed.groupby(group_columns, sort=True):
-        quality = part["best_relative_goal_quality"].to_numpy(dtype=float)
+        quality = part["last_relative_goal_quality"].to_numpy(dtype=float)
+        best_quality = part["best_relative_goal_quality"].to_numpy(dtype=float)
         q_values = part["relative_goal_q"].to_numpy(dtype=float)
         q_low, q_high = bootstrap_mean(q_values, n_boot, rng)
         quality_low, quality_high = bootstrap_mean(quality, n_boot, rng)
+        best_quality_low, best_quality_high = bootstrap_mean(best_quality, n_boot, rng)
         rows.append({
             "analysis_schema_version": 1,
             "source": str(source),
@@ -251,9 +257,12 @@ def summarize(episodes: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             "fixed_slot_integrity_violations_diagnostic": int(
                 (~part["fixed_slot_integrity"].astype(bool)).sum()
             ),
-            "best_relative_goal_quality_mean": float(np.nanmean(quality)),
-            "best_relative_goal_quality_ci95_low": quality_low,
-            "best_relative_goal_quality_ci95_high": quality_high,
+            "last_relative_goal_quality_mean": float(np.nanmean(quality)),
+            "last_relative_goal_quality_ci95_low": quality_low,
+            "last_relative_goal_quality_ci95_high": quality_high,
+            "best_relative_goal_quality_mean": float(np.nanmean(best_quality)),
+            "best_relative_goal_quality_ci95_low": best_quality_low,
+            "best_relative_goal_quality_ci95_high": best_quality_high,
             "relative_goal_q_mean": float(np.nanmean(q_values)),
             "relative_goal_q_ci95_low": q_low,
             "relative_goal_q_ci95_high": q_high,
@@ -325,9 +334,9 @@ def plot_summary(summary_path: str | Path):
     summary = pd.read_csv(path)
     output_dir = path.parent
     _plot_metric(
-        summary, "best_relative_goal_quality_mean",
-        "best_relative_goal_quality_ci95_low", "best_relative_goal_quality_ci95_high",
-        "Relative goal quality (0–1)", "Q1 — Best observed relative goal quality",
+        summary, "last_relative_goal_quality_mean",
+        "last_relative_goal_quality_ci95_low", "last_relative_goal_quality_ci95_high",
+        "Relative goal quality (0–1)", "Q1 — Last observed relative goal quality",
         output_dir / "q1_relative_goal_quality.png",
     )
     _plot_metric(
@@ -494,9 +503,9 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     summary.to_csv(output, index=False, float_format="%.10g", lineterminator="\n")
     _plot_metric(
-        summary, "best_relative_goal_quality_mean",
-        "best_relative_goal_quality_ci95_low", "best_relative_goal_quality_ci95_high",
-        "Relative goal quality (0–1)", "Q1 — Best observed relative goal quality",
+        summary, "last_relative_goal_quality_mean",
+        "last_relative_goal_quality_ci95_low", "last_relative_goal_quality_ci95_high",
+        "Relative goal quality (0–1)", "Q1 — Last observed relative goal quality",
         output.parent / "q1_relative_goal_quality.png",
     )
     _plot_metric(
