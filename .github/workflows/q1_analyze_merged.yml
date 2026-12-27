@@ -1,20 +1,20 @@
-name: Q1 Analysis (merged_v3)
+name: Q1 Transition Analysis (general + fixed_1 + fixed_2)
 
 on:
   workflow_dispatch:
     inputs:
       bootstrap:
-        description: "Bootstrap 반복 횟수"
+        description: "Episode bootstrap repetitions"
         required: true
         default: "5000"
         type: string
       seed:
-        description: "재현 가능한 seed"
+        description: "Reproducible random seed"
         required: true
         default: "42"
         type: string
       hf_repo_id:
-        description: "merged CSV가 있는 Hugging Face 데이터셋 repo id"
+        description: "Hugging Face dataset repository"
         required: true
         default: "Noobgoldium/mcts-reroll-paper"
         type: string
@@ -25,8 +25,7 @@ permissions:
 jobs:
   analyze:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 1}
@@ -41,116 +40,76 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install numpy pandas matplotlib huggingface_hub
 
-      - name: Download + analyze, one tier at a time (disk-bounded; 전체 58GB 통짜 다운로드 금지)
-        env: {HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+      - name: Download and analyze all three trajectory sources tier by tier
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          set -e
-          mkdir -p merged fixed_1 q1_compare out/tiers
+          set -euo pipefail
+          mkdir -p merged fixed_1 fixed_2 out/tiers
           for T in 0 1 2 3 4; do
             echo "=== tier $T ==="
-            rm -f merged/* fixed_1/* q1_compare/*
-
+            rm -f merged/* fixed_1/* fixed_2/*
             GENERAL_OK=0
             FIXED1_OK=0
+            FIXED2_OK=0
+
             if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" \
-              --out-dir merged; then
+              --pattern "merged_v3/general/biscuit_tier_${T}_goal_*_merged.csv" --out-dir merged; then
               GENERAL_OK=1
             else
-              echo "general tier $T 없음"
+              echo "general tier $T unavailable"
             fi
-
             if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" \
-              --out-dir fixed_1; then
+              --pattern "merged_v3/fixed/fixed_1_tier_${T}_goal_*.csv" --out-dir fixed_1; then
               FIXED1_OK=1
             else
-              echo "fixed_1 tier $T 없음"
+              echo "fixed_1 tier $T unavailable"
             fi
-
-            if [ "$GENERAL_OK" -eq 1 ] || [ "$FIXED1_OK" -eq 1 ]; then
-              python q1_matched_at_switch_analysis.py \
-                --csv-dir merged \
-                --fixed1-dir fixed_1 \
-                --output "out/tiers/q1_switch_summary_t${T}.csv" \
-                --bootstrap "${{ inputs.bootstrap }}" \
-                --seed "${{ inputs.seed }}"
-            else
-              echo "tier $T: general/fixed_1 입력이 모두 없어 관측 Q1 건너뜀"
-            fi
-
-            rm -f merged/* fixed_1/*
-
             if python download_from_hf.py --repo-id "${{ inputs.hf_repo_id }}" \
-              --pattern "merged_v3/q1_compare/q1_policy_tier_${T}_goal_*_merged.csv" \
-              --out-dir q1_compare; then
-              python q1_policy_analysis.py --csv-dir q1_compare \
-                --output-prefix "out/tiers/q1_paired_t${T}" \
+              --pattern "merged_v3/fixed/fixed_2_tier_${T}_goal_*.csv" --out-dir fixed_2; then
+              FIXED2_OK=1
+            else
+              echo "fixed_2 tier $T unavailable"
+            fi
+
+            if [ "$GENERAL_OK" -eq 1 ] || [ "$FIXED1_OK" -eq 1 ] || [ "$FIXED2_OK" -eq 1 ]; then
+              python q1_transition_quality_analysis.py \
+                --general-dir merged --fixed1-dir fixed_1 --fixed2-dir fixed_2 \
+                --output "out/tiers/q1_transition_quality_t${T}.csv" \
                 --bootstrap "${{ inputs.bootstrap }}" --seed "${{ inputs.seed }}"
             else
-              echo "q1_compare tier $T 없음, 건너뜀"
+              echo "tier $T has no inputs; skipping"
             fi
           done
 
-      - name: Combine per-tier summaries
+      - name: Combine tier summaries and render final graphs
         run: |
-          python - <<'PYEOF'
+          python - <<'PY'
           import glob
           import pandas as pd
           from analysis_io import write_analysis_csv
 
-          def combine(pattern, out_path):
-              files = sorted(glob.glob(pattern))
-              if not files:
-                  print(f"없음: {pattern}")
-                  return
-              frame = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
-              write_analysis_csv(
-                  frame, out_path, "q1",
-                  sort_by=["goal_id", "resource_tier", "comparison_group"],
-              )
-              print(f"{out_path}: {len(files)}개 tier 결합")
+          files = sorted(glob.glob("out/tiers/q1_transition_quality_t*.csv"))
+          if not files:
+              raise SystemExit("No tier summaries were produced")
+          frame = pd.concat([pd.read_csv(path) for path in files], ignore_index=True)
+          write_analysis_csv(
+              frame, "out/q1_transition_quality.csv", "q1",
+              sort_by=["goal_id", "resource_tier", "source", "matched_at_switch"],
+          )
+          print(f"Combined {len(files)} tier summaries: {len(frame)} groups")
+          PY
+          python q1_transition_quality_analysis.py --plot-summary out/q1_transition_quality.csv
 
-          combine("out/tiers/q1_switch_summary_t*.csv", "out/q1_switch_summary.csv")
-
-          paired_files = sorted(glob.glob("out/tiers/q1_paired_t*_summary.csv"))
-          if paired_files:
-              frame = pd.concat([pd.read_csv(f) for f in paired_files], ignore_index=True)
-              write_analysis_csv(
-                  frame, "out/q1_paired_summary.csv", "q1",
-                  sort_by=["goal_id", "resource_tier", "comparison_group"],
-              )
-          diff_files = sorted(glob.glob("out/tiers/q1_paired_t*_paired_difference.csv"))
-          if diff_files:
-              pd.concat([pd.read_csv(f) for f in diff_files], ignore_index=True).to_csv(
-                  "out/q1_paired_difference.csv", index=False
-              )
-          PYEOF
-
-      - name: Plot Q1 results (observed matched_at_switch)
-        if: hashFiles('out/q1_switch_summary.csv') != ''
-        run: |
-          python plot_results.py --q1 out/q1_switch_summary.csv --out-dir out
-
-      - name: Plot paired Q1-A/Q1-B results
-        if: hashFiles('out/q1_paired_summary.csv') != ''
-        run: |
-          mkdir -p out/q1_paired
-          python plot_results.py --q1 out/q1_paired_summary.csv --out-dir out/q1_paired
-          mv out/q1_paired/q1_plot.png out/q1_plot_paired.png
-
-      - name: Upload Q1 results
+      - name: Upload Q1 transition analysis
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: q1-switch-analysis-${{ github.run_number }}
+          name: q1-transition-quality-${{ github.run_number }}
           path: |
-            out/q1_switch_summary.csv
-            out/q1_plot.png
-            out/q1_progress_plot.png
-            out/q1_paired_summary.csv
-            out/q1_paired_difference.csv
-            out/q1_plot_paired.png
-            out/q1_paired/q1_progress_plot.png
+            out/q1_transition_quality.csv
+            out/q1_relative_goal_quality.png
+            out/q1_recalculated_q.png
+            out/tiers/
           retention-days: 90
           if-no-files-found: warn
