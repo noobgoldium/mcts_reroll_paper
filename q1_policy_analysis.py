@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from analysis_io import write_analysis_csv
+from goal_quality import compute_goal_quality
 from mcts_csv_schema import validate_csv_file
 
 
@@ -110,6 +111,17 @@ def _goal_progress_from_final_row(row: dict[str, str], goal_id: int) -> float:
     return sum(matched) / total_required if total_required else 1.0
 
 
+def _goal_quality_from_final_row(row: dict[str, str], goal_id: int) -> float:
+    """Reconstruct continuous final-state goal quality from q1_compare fields."""
+    options = np.asarray([[
+        int(row[f"final_opt{slot}"]) for slot in range(4)
+    ]], dtype=np.int64)
+    values = np.asarray([[
+        float(row[f"final_val{slot}"]) for slot in range(4)
+    ]], dtype=np.float64)
+    return float(compute_goal_quality([goal_id], options, values)[0])
+
+
 def _read_pairs(paths: list[str]) -> pd.DataFrame:
     """Stream each merged goal file and retain only compact paired outcomes."""
     if not paths:
@@ -174,6 +186,8 @@ def _read_pairs(paths: list[str]) -> pd.DataFrame:
                     )
             progress_a = _goal_progress_from_final_row(a, file_goal)
             progress_b = _goal_progress_from_final_row(b, file_goal)
+            quality_a = _goal_quality_from_final_row(a, file_goal)
+            quality_b = _goal_quality_from_final_row(b, file_goal)
             final_score_a = float(a["final_score"])
             final_score_b = float(b["final_score"])
             records.append({
@@ -184,6 +198,8 @@ def _read_pairs(paths: list[str]) -> pd.DataFrame:
                 "success_b": float(b["goal_achieved"]),
                 "goal_progress_a": progress_a,
                 "goal_progress_b": progress_b,
+                "goal_quality_a": quality_a,
+                "goal_quality_b": quality_b,
                 "mcts_reward_a": (progress_a * 2.0) ** 3 + (final_score_a / 200.0) * 0.1,
                 "mcts_reward_b": (progress_b * 2.0) ** 3 + (final_score_b / 200.0) * 0.1,
                 "bg_spent_a": float(a["bg_spent"]),
@@ -238,9 +254,14 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
             bl = group[f"bl_spent_{suffix}"].to_numpy(dtype=float)
             score = group[f"final_score_{suffix}"].to_numpy(dtype=float)
             goal_progress = group[f"goal_progress_{suffix}"].to_numpy(dtype=float)
+            goal_quality = (
+                group[f"goal_quality_{suffix}"].to_numpy(dtype=float)
+                if f"goal_quality_{suffix}" in group else np.full(len(group), np.nan)
+            )
             mcts_reward = group[f"mcts_reward_{suffix}"].to_numpy(dtype=float)
             sr_lo, sr_hi = _bootstrap_ci(success, n_boot, rng)
             progress_lo, progress_hi = _bootstrap_ci(goal_progress, n_boot, rng)
+            quality_lo, quality_hi = _bootstrap_ci(goal_quality, n_boot, rng)
             reward_lo, reward_hi = _bootstrap_ci(mcts_reward, n_boot, rng)
             bg_lo, bg_hi = _bootstrap_ci(bg, n_boot, rng)
             bl_lo, bl_hi = _bootstrap_ci(bl, n_boot, rng)
@@ -258,12 +279,18 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
                 "partial_progress_count": int(np.count_nonzero(
                     (goal_progress > 0.0) & (goal_progress < 1.0)
                 )),
+                "partial_quality_count": int(np.count_nonzero(
+                    (goal_quality > 0.0) & (goal_quality < 1.0)
+                )),
                 "success_rate": float(success.mean()),
                 "success_ci95_low": sr_lo,
                 "success_ci95_high": sr_hi,
                 "goal_progress_mean": float(goal_progress.mean()),
                 "goal_progress_ci95_low": max(0.0, progress_lo) if np.isfinite(progress_lo) else np.nan,
                 "goal_progress_ci95_high": min(1.0, progress_hi) if np.isfinite(progress_hi) else np.nan,
+                "goal_quality_mean": float(np.nanmean(goal_quality)) if np.isfinite(goal_quality).any() else np.nan,
+                "goal_quality_ci95_low": max(0.0, quality_lo) if np.isfinite(quality_lo) else np.nan,
+                "goal_quality_ci95_high": min(1.0, quality_hi) if np.isfinite(quality_hi) else np.nan,
                 "mcts_reward_mean": float(mcts_reward.mean()),
                 "mcts_reward_ci95_low": reward_lo,
                 "mcts_reward_ci95_high": reward_hi,
@@ -283,6 +310,15 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
             - group["goal_progress_a"].to_numpy(dtype=float)
         )
         progress_diff_lo, progress_diff_hi = _bootstrap_ci(progress_diff, n_boot, rng)
+        if {"goal_quality_a", "goal_quality_b"}.issubset(group.columns):
+            quality_a = group["goal_quality_a"].to_numpy(dtype=float)
+            quality_b = group["goal_quality_b"].to_numpy(dtype=float)
+            quality_diff = quality_b - quality_a
+        else:
+            quality_a = np.full(len(group), np.nan)
+            quality_b = np.full(len(group), np.nan)
+            quality_diff = np.full(len(group), np.nan)
+        quality_diff_lo, quality_diff_hi = _bootstrap_ci(quality_diff, n_boot, rng)
         reward_diff = (
             group["mcts_reward_b"].to_numpy(dtype=float)
             - group["mcts_reward_a"].to_numpy(dtype=float)
@@ -307,6 +343,11 @@ def analyze_pairs(pairs: pd.DataFrame, n_boot: int, seed: int):
             "paired_goal_progress_difference_b_minus_a": float(progress_diff.mean()),
             "goal_progress_difference_ci95_low": progress_diff_lo,
             "goal_progress_difference_ci95_high": progress_diff_hi,
+            "mean_goal_quality_a": float(np.nanmean(quality_a)) if np.isfinite(quality_a).any() else np.nan,
+            "mean_goal_quality_b": float(np.nanmean(quality_b)) if np.isfinite(quality_b).any() else np.nan,
+            "paired_goal_quality_difference_b_minus_a": float(np.nanmean(quality_diff)) if np.isfinite(quality_diff).any() else np.nan,
+            "goal_quality_difference_ci95_low": quality_diff_lo,
+            "goal_quality_difference_ci95_high": quality_diff_hi,
             "mean_mcts_reward_a": float(group["mcts_reward_a"].mean()),
             "mean_mcts_reward_b": float(group["mcts_reward_b"].mean()),
             "mean_mcts_reward_difference_b_minus_a": float(reward_diff.mean()),

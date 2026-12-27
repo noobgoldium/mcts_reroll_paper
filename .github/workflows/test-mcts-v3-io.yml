@@ -82,7 +82,7 @@ jobs:
         run: |
           g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_engine.cpp -o mcts_engine
           g++-14 -O2 -std=c++26 -pthread -Wall -Wextra -Wpedantic mcts_fixed_slots.cpp -o mcts_fixed_slots
-          python -m py_compile mcts_csv_schema.py merge_common.py merge_mcts_chunks.py merge_fixed_slot_chunks.py merge_q1_compare_chunks.py preprocess.py validate_parquet_v3.py q1_classifier.py slot_policy.py q1_policy_analysis.py q1_matched_at_switch_analysis.py q1_fixed_policy_analysis.py q2_regression.py plot_results.py
+          python -m py_compile mcts_csv_schema.py merge_common.py merge_mcts_chunks.py merge_fixed_slot_chunks.py merge_q1_compare_chunks.py preprocess.py validate_parquet_v3.py q1_classifier.py slot_policy.py q1_policy_analysis.py q1_matched_at_switch_analysis.py q1_fixed_policy_analysis.py q2_regression.py goal_quality.py plot_results.py
       - name: Generate tiny real C++ outputs
         run: |
           mkdir -p out/chunks_general out/chunks_fixed out/chunks_q1 out/merged_v3 out/parquet_v3
@@ -156,4 +156,4 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          pytest -q tests/test_merge_common.py tests/test_preprocess.py tests/test_q1_q2_analysis_contract.py tests/test_q1_paired_analysis.py tests/test_slot_policy.py
+          pytest -q tests/test_merge_common.py tests/test_preprocess.py tests/test_goal_quality.py tests/test_q1_q2_analysis_contract.py tests/test_q1_paired_analysis.py tests/test_q1_fixed_quality.py tests/test_slot_policy.py

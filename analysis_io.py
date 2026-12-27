@@ -112,11 +112,13 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         "success_ci95_low", "success_ci95_high",
         "bg_spent_mean", "bg_spent_ci95_low", "bg_spent_ci95_high",
         "bl_spent_mean", "bl_spent_ci95_low", "bl_spent_ci95_high", "score_mean",
-        "success_count", "partial_progress_count",
+        "success_count", "partial_progress_count", "partial_quality_count",
         "observed_biscuit_count", "incomplete_count",
         "underexplored_stop_count", "completion_rate",
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
         "best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high",
+        "goal_quality_mean", "goal_quality_ci95_low", "goal_quality_ci95_high",
+        "best_goal_quality_mean", "best_goal_quality_ci95_low", "best_goal_quality_ci95_high",
         "mcts_reward_mean", "mcts_reward_ci95_low", "mcts_reward_ci95_high",
     ]
     _numeric(df, numeric, path)
@@ -125,7 +127,7 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
     if (df["biscuit_count"] < 0).any():
         raise ValueError(f"{path}: biscuit_count cannot be negative")
     for count_column in (
-        "success_count", "partial_progress_count",
+        "success_count", "partial_progress_count", "partial_quality_count",
         "observed_biscuit_count", "incomplete_count",
         "underexplored_stop_count",
     ):
@@ -137,7 +139,7 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
                 or (values < 0).any()
             ):
                 raise ValueError(f"{path}: {count_column} must contain non-negative integers")
-            if count_column in ("success_count", "partial_progress_count"):
+            if count_column in ("success_count", "partial_progress_count", "partial_quality_count"):
                 if (df[count_column].dropna() > df.loc[df[count_column].notna(), "biscuit_count"]).any():
                     raise ValueError(f"{path}: {count_column} cannot exceed biscuit_count")
     if "observed_biscuit_count" in df.columns:
@@ -222,6 +224,9 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
         "best_goal_progress_mean", "best_goal_progress_ci95_low",
         "best_goal_progress_ci95_high",
+        "goal_quality_mean", "goal_quality_ci95_low", "goal_quality_ci95_high",
+        "best_goal_quality_mean", "best_goal_quality_ci95_low",
+        "best_goal_quality_ci95_high",
     )
     for column in progress_fields:
         if column in df.columns:
@@ -231,6 +236,8 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
     for mean_column, low_column, high_column in (
         ("goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high"),
         ("best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high"),
+        ("goal_quality_mean", "goal_quality_ci95_low", "goal_quality_ci95_high"),
+        ("best_goal_quality_mean", "best_goal_quality_ci95_low", "best_goal_quality_ci95_high"),
     ):
         if all(column in df.columns for column in (mean_column, low_column, high_column)):
             bounds = df[[low_column, mean_column, high_column]]
@@ -294,6 +301,7 @@ def read_q2_summary(path: str | Path) -> pd.DataFrame:
         "score_ci95_high", "mean_feynman_reference",
         "mean_difference_score_minus_feynman",
         "difference_ci95_low", "difference_ci95_high",
+        "mean_goal_quality_progress", "goal_quality_ci95_low", "goal_quality_ci95_high",
     ]
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
@@ -312,11 +320,30 @@ def read_q2_summary(path: str | Path) -> pd.DataFrame:
             raise ValueError(f"{path}: {column} cannot be negative")
     for column in (
         "mean_slot_score_ratio", "score_ci95_low", "score_ci95_high",
-        "mean_feynman_reference",
+        "mean_feynman_reference", "mean_goal_quality_progress",
+        "goal_quality_ci95_low", "goal_quality_ci95_high",
     ):
+        if column not in df.columns:
+            continue
         vals = df[column].dropna()
         if ((vals < -1e-6) | (vals > 1.0 + 1e-6)).any():
             raise ValueError(f"{path}: {column} must be within [0, 1]")
+
+    quality_ci_columns = {
+        "goal_quality_ci95_low", "mean_goal_quality_progress",
+        "goal_quality_ci95_high",
+    }
+    if quality_ci_columns.issubset(df.columns):
+        bounds = df[[
+            "goal_quality_ci95_low", "mean_goal_quality_progress",
+            "goal_quality_ci95_high",
+        ]]
+        valid = bounds.notna().all(axis=1)
+        if (
+            (bounds.loc[valid, "goal_quality_ci95_low"] > bounds.loc[valid, "mean_goal_quality_progress"]).any()
+            or (bounds.loc[valid, "mean_goal_quality_progress"] > bounds.loc[valid, "goal_quality_ci95_high"]).any()
+        ):
+            raise ValueError(f"{path}: goal-quality CI must satisfy low <= mean <= high")
 
     df["meets_min_episodes"] = _parse_bool(
         df["meets_min_episodes"], path, "meets_min_episodes"

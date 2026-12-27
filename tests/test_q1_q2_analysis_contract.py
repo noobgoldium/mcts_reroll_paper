@@ -11,7 +11,9 @@ from analysis_io import (
 from mcts_csv_schema import (
     FIXED_HEADER, LEGACY_FIXED_HEADER, expected_header, validate_header,
 )
-from plot_results import plot_q1, plot_q1_progress, plot_q2
+from plot_results import (
+    plot_q1, plot_q1_progress, plot_q1_quality, plot_q2, plot_q2_goal_quality,
+)
 from q1_matched_at_switch_analysis import (
     aggregate_file, analyze, proportion_ci, _load_source_records,
 )
@@ -35,6 +37,13 @@ def _q1_rows():
             "success_ci95_high": rate + 0.05,
             "success_count": int(rate * 100),
             "partial_progress_count": 60,
+            "partial_quality_count": 72,
+            "goal_quality_mean": 0.48 if group == "switch_1" else 0.68,
+            "goal_quality_ci95_low": 0.44 if group == "switch_1" else 0.64,
+            "goal_quality_ci95_high": 0.52 if group == "switch_1" else 0.72,
+            "best_goal_quality_mean": 0.56 if group == "switch_1" else 0.78,
+            "best_goal_quality_ci95_low": 0.52 if group == "switch_1" else 0.74,
+            "best_goal_quality_ci95_high": 0.60 if group == "switch_1" else 0.82,
             "goal_progress_mean": 0.60 if group == "switch_1" else 0.75,
             "goal_progress_ci95_low": 0.56 if group == "switch_1" else 0.71,
             "goal_progress_ci95_high": 0.64 if group == "switch_1" else 0.79,
@@ -78,6 +87,9 @@ def test_q1_v2_roundtrip_and_plot(tmp_path):
     progress_out = tmp_path / "q1_progress.png"
     plot_q1_progress(loaded, str(progress_out))
     assert progress_out.exists() and progress_out.stat().st_size > 0
+    quality_out = tmp_path / "q1_goal_quality.png"
+    plot_q1_quality(loaded, str(quality_out))
+    assert quality_out.exists() and quality_out.stat().st_size > 0
 
 
 def test_q1_legacy_switch_summary_is_adapted(tmp_path):
@@ -118,6 +130,8 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
             "decision_step": str(step),
             "terminal_reason": "2" if step == 1 else "0",
             "biscuit_score": str(score),
+            **{f"slot{slot}_opt_idx": "5" for slot in range(4)},
+            **{f"slot{slot}_value": "4.0" for slot in range(4)},
         })
         rows.append(row)
     with path.open("w", newline="", encoding="utf-8") as handle:
@@ -129,6 +143,8 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
     assert len(biscuits) == 1
     assert biscuits.loc[0, "goal_progress"] == pytest.approx(0.75)
     assert biscuits.loc[0, "best_goal_progress"] == pytest.approx(0.75)
+    assert biscuits.loc[0, "goal_quality"] == pytest.approx(0.5 / 0.99)
+    assert biscuits.loc[0, "best_goal_quality"] == pytest.approx(0.5 / 0.99)
     # compute_reward = (2 * progress)^3 + (biscuit_score / 200) * 0.1
     assert biscuits.loc[0, "mcts_reward"] == pytest.approx(3.435)
 
@@ -396,6 +412,7 @@ def _q2_events():
                 "n_light_remaining": n,
                 "episode_id": f"{source}-{i}",
                 "slot_score_ratio": score + i * 0.001,
+                "goal_quality_progress": 0.30 + i * 0.05,
                 "feynman_reference": reference,
                 "difference": score + i * 0.001 - reference,
             })
@@ -414,6 +431,8 @@ def test_q2_source_is_part_of_aggregation_key(tmp_path):
     assert set(summary["source"]) == {"general", "fixed_1", "fixed_2"}
     assert len(summary) == 3
     assert summary["mean_slot_score_ratio"].nunique() == 3
+    assert "mean_goal_quality_progress" in summary.columns
+    assert summary["mean_goal_quality_progress"].tolist() == pytest.approx([0.375] * 3)
 
     path = tmp_path / "q2.csv"
     write_analysis_csv(summary, path, "q2")
@@ -422,6 +441,9 @@ def test_q2_source_is_part_of_aggregation_key(tmp_path):
     out = tmp_path / "q2.png"
     plot_q2(loaded, str(out))
     assert out.exists() and out.stat().st_size > 0
+    quality_out = tmp_path / "q2_goal_quality.png"
+    plot_q2_goal_quality(loaded, str(quality_out))
+    assert quality_out.exists() and quality_out.stat().st_size > 0
 
 
 def test_q2_legacy_file_is_explicitly_tagged(tmp_path):
@@ -479,6 +501,9 @@ def test_q2_spent_axis_summary_roundtrip_and_plot(tmp_path):
     out = tmp_path / "q2_spent.png"
     plot_q2(loaded, str(out))
     assert out.exists() and out.stat().st_size > 0
+    quality_out = tmp_path / "q2_goal_quality.png"
+    plot_q2_goal_quality(loaded, str(quality_out))
+    assert quality_out.exists() and quality_out.stat().st_size > 0
 
 
 def test_q2_summary_rejects_both_curve_axes(tmp_path):

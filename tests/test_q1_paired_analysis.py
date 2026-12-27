@@ -74,9 +74,12 @@ def test_paired_q1_summary_and_plot(tmp_path):
     indexed = summary.set_index("comparison_group")
     assert indexed.loc["q1_a", "goal_progress_mean"] == pytest.approx(2 / 3)
     assert indexed.loc["q1_b", "goal_progress_mean"] == pytest.approx(5 / 6)
+    assert indexed.loc["q1_a", "goal_quality_mean"] == pytest.approx(2 / 3)
+    assert indexed.loc["q1_b", "goal_quality_mean"] == pytest.approx(5 / 6)
     assert paired.iloc[0]["n_pairs"] == 3
     assert paired.iloc[0]["paired_success_difference_b_minus_a"] == pytest.approx(1 / 3)
     assert paired.iloc[0]["paired_goal_progress_difference_b_minus_a"] == pytest.approx(1 / 6)
+    assert paired.iloc[0]["paired_goal_quality_difference_b_minus_a"] == pytest.approx(1 / 6)
 
     summary_path = tmp_path / "summary.csv"
     paired_path = tmp_path / "paired.csv"
@@ -98,6 +101,10 @@ def test_paired_q1_summary_and_plot(tmp_path):
     from plot_results import plot_q1_progress
     plot_q1_progress(loaded, str(progress_figure))
     assert progress_figure.exists() and progress_figure.stat().st_size > 0
+    from plot_results import plot_q1_quality
+    quality_figure = tmp_path / "q1_quality.png"
+    plot_q1_quality(loaded, str(quality_figure))
+    assert quality_figure.exists() and quality_figure.stat().st_size > 0
 
 
 def test_paired_q1_rejects_missing_policy_row(tmp_path):

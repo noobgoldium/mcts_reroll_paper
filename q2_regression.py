@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from mcts_csv_schema import validate_header as validate_mcts_header
+from goal_quality import goal_quality_from_frame
 
 from analysis_io import write_analysis_csv, write_event_csv
 
@@ -127,6 +128,9 @@ def _extract_events(df, source_file, offset):
         ev_df["slot_match_score"] = raw.loc[g.index].to_numpy(dtype=float)
         ev_df["slot_score_max"] = max_score
         ev_df["slot_score_ratio"] = np.clip(norm, 0.0, 1.0)
+        ev_df["goal_quality_progress"] = pd.to_numeric(
+            g["goal_quality_progress"], errors="coerce"
+        ).to_numpy(dtype=float)
         ev_df["source_row"] = g.index.to_numpy() + offset
         ev_df["source_file"] = source_file
         ev_df["difference"] = ev_df["slot_score_ratio"] - ev_df["feynman_reference"]
@@ -199,6 +203,9 @@ def load_slot_events(sources):
                         f"{path}: unsupported fixed_slot_policy_version values "
                         f"{sorted(versions.dropna().unique().tolist())}"
                     )
+            # Reconstruct total goal quality once per saved state row, then
+            # carry it into each Q2 slot-match event from that state.
+            frame["goal_quality_progress"] = goal_quality_from_frame(frame)
             per_source_files[source_label] += 1
             fr, gen, bad = _extract_events(frame, os.path.basename(path), 0)
             for f in fr:
@@ -260,13 +267,16 @@ def summarize_curve(events, group_columns, min_episodes, n_boot, seed):
     # 동일 episode가 같은 x/slot에 여러 이벤트를 제공해도 먼저 episode 평균으로
     # 축약하여 episode가 많은 쪽에 과도한 가중치가 실리지 않게 한다.
     episode_columns = group_columns + ["episode_id"]
-    per_episode = events.groupby(episode_columns, as_index=False).agg(
-        slot_score_ratio=("slot_score_ratio", "mean"),
-        n_light_remaining=("n_light_remaining", "mean"),
-        feynman_reference=("feynman_reference", "mean"),
-        difference=("difference", "mean"),
-        event_count=("slot_score_ratio", "size"),
-    )
+    aggregations = {
+        "slot_score_ratio": ("slot_score_ratio", "mean"),
+        "n_light_remaining": ("n_light_remaining", "mean"),
+        "feynman_reference": ("feynman_reference", "mean"),
+        "difference": ("difference", "mean"),
+        "event_count": ("slot_score_ratio", "size"),
+    }
+    if "goal_quality_progress" in events.columns:
+        aggregations["goal_quality_progress"] = ("goal_quality_progress", "mean")
+    per_episode = events.groupby(episode_columns, as_index=False).agg(**aggregations)
 
     rng = np.random.default_rng(seed)
     output = []
@@ -279,6 +289,16 @@ def summarize_curve(events, group_columns, min_episodes, n_boot, seed):
         diffs = part["difference"].to_numpy(dtype=float)
         score_lo, score_hi = _bootstrap_ci(scores, n_boot, rng)
         diff_lo, diff_hi = _bootstrap_ci(diffs, n_boot, rng)
+        if "goal_quality_progress" in part.columns:
+            qualities = part["goal_quality_progress"].to_numpy(dtype=float)
+            quality_lo, quality_hi = _bootstrap_ci(qualities, n_boot, rng)
+            quality_summary = {
+                "mean_goal_quality_progress": float(np.mean(qualities)),
+                "goal_quality_ci95_low": quality_lo,
+                "goal_quality_ci95_high": quality_hi,
+            }
+        else:
+            quality_summary = {}
         row.update({
             "episodes": int(part["episode_id"].nunique()),
             "events": int(part["event_count"].sum()),
@@ -289,6 +309,7 @@ def summarize_curve(events, group_columns, min_episodes, n_boot, seed):
             "mean_difference_score_minus_feynman": float(np.mean(diffs)),
             "difference_ci95_low": diff_lo,
             "difference_ci95_high": diff_hi,
+            **quality_summary,
             "meets_min_episodes": bool(part["episode_id"].nunique() >= min_episodes),
         })
         output.append(row)
