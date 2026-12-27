@@ -85,7 +85,7 @@ def seed_all(seed: int) -> None:
 
 # ── 데이터 로드 ──────────────────────────────────────────────────────────────
 
-PARQUET_SCHEMA_VERSION = b"4"
+PARQUET_SCHEMA_VERSION = b"3"
 
 
 def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
@@ -132,7 +132,7 @@ def load_parquet_to_memmap(parquet_dir: Path, stage: str, cache_dir: Path,
             or metadata.get(b"parquet_schema_version") != PARQUET_SCHEMA_VERSION
         ):
             raise RuntimeError(
-                f"{source_path} is not merged_v3/parquet_v4. "
+                f"{source_path} is not merged_v3/parquet_v3. "
                 "Rebuild it from merged_v3 using preprocess.py."
             )
         stat = source_path.stat()

@@ -41,7 +41,6 @@ def aggregate_file(
     path: str,
     schema_kind: str = "general",
     allow_legacy_fixed: bool = False,
-    allow_legacy_reward: bool = False,
 ) -> pd.DataFrame:
     """한 CSV(tier x goal)를 biscuit 단위 결과 1행으로 축약한다.
 
@@ -54,7 +53,6 @@ def aggregate_file(
     validate_mcts_header(
         header, schema_kind, path,
         allow_legacy_fixed=allow_legacy_fixed,
-        allow_legacy_reward=allow_legacy_reward,
     )
     missing = set(REQUIRED) - set(header)
     if missing:
@@ -68,23 +66,10 @@ def aggregate_file(
             for name in (f"slot{slot}_opt_idx", f"slot{slot}_value")
         ]
     ) if schema_kind == "fixed" else []
-    reward_columns = (
-        ["goal_quality_progress"] if "goal_quality_progress" in header else []
-    )
-    read_columns = REQUIRED + reward_columns + fixed_columns
+    read_columns = REQUIRED + fixed_columns
     df = pd.read_csv(path, usecols=read_columns)
     for col in read_columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
-    if "goal_quality_progress" in df.columns:
-        quality = df["goal_quality_progress"].to_numpy(dtype=float)
-        invalid_quality = (
-            ~np.isfinite(quality) | (quality < -1e-6) | (quality > 1.0 + 1e-6)
-        )
-        if invalid_quality.any():
-            raise ValueError(
-                f"{path}: goal_quality_progress must be finite and in [0, 1]; "
-                f"invalid rows={int(invalid_quality.sum())}"
-            )
     if "fixed_slot_policy_version" in df.columns:
         versions = df["fixed_slot_policy_version"].dropna().unique()
         if df["fixed_slot_policy_version"].isna().any() or not np.isin(versions, [1]).all():
@@ -195,31 +180,18 @@ def aggregate_file(
     out["trajectory_complete"] = (
         out["terminal_reason"].isin([1, 2]) & ~out["underexplored_stop"]
     )
-    # Keep progress as the exact matched-slot fraction for compatibility.
-    # New rows also contain continuous option-tier proximity, used by reward-v2.
+    # The raw MCTS CSV already stores terminal progress at every decision state.
+    # Reconstruct the exact reward formula used by compute_reward() without rerunning MCTS.
     out["goal_progress"] = out["progress"].clip(0.0, 1.0)
     out["best_goal_progress"] = out["best_goal_progress_any"].clip(0.0, 1.0)
-    has_quality_progress = "goal_quality_progress" in out.columns
-    if has_quality_progress:
-        out["goal_quality_progress"] = out["goal_quality_progress"].clip(0.0, 1.0)
-        out["reward_version"] = 2
-        score_bonus = (out["biscuit_score"] / 200.0).clip(0.0, 1.0) * 0.1
-        out["mcts_reward"] = (
-            8.0 * out["goal_quality_progress"]
-            + out["goal_achieved"].astype(float)
-            + score_bonus
-        )
-    else:
-        out["goal_quality_progress"] = np.nan
-        out["reward_version"] = 1
-        out["mcts_reward"] = (
-            np.power(out["goal_progress"] * 2.0, 3.0)
-            + (out["biscuit_score"] / 200.0) * 0.1
-        )
+    out["mcts_reward"] = (
+        np.power(out["goal_progress"] * 2.0, 3.0)
+        + (out["biscuit_score"] / 200.0) * 0.1
+    )
     out = out[key + [
         "matched_at_switch", "goal_achieved", "terminal_reason",
         "trajectory_complete", "underexplored_stop", "fixed_slot_integrity",
-        "decision_step", "goal_progress", "goal_quality_progress", "reward_version",
+        "decision_step", "goal_progress",
         "best_goal_progress", "mcts_reward",
         "bg_spent", "bl_spent", "biscuit_score",
     ]]
@@ -252,11 +224,7 @@ def _load_source_records(
                 continue
         # A new-schema file with a bad policy version is corruption, not legacy;
         # aggregate_file must raise rather than silently skipping it.
-        frame = aggregate_file(
-            path, schema_kind=schema_kind,
-            allow_legacy_fixed=(schema_kind == "fixed" and source == "fixed_2"),
-            allow_legacy_reward=True,
-        )
+        frame = aggregate_file(path, schema_kind=schema_kind)
         frame["source"] = source
         frames.append(frame)
         print(
@@ -375,8 +343,6 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
         "fixed_slot_integrity": True,
         "trajectory_complete": True,
         "underexplored_stop": False,
-        "goal_quality_progress": np.nan,
-        "reward_version": 1,
     }
     for column, default in defaults.items():
         if column not in biscuits.columns:
@@ -403,13 +369,6 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     for (source, tier, goal), all_group in eligible_sources.groupby(
         ["source", "resource_tier", "goal_id"], sort=True
     ):
-        reward_versions = all_group["reward_version"].dropna().unique()
-        if len(reward_versions) != 1:
-            raise ValueError(
-                f"mixed MCTS reward versions within source={source}, tier={tier}, goal={goal}: "
-                f"{reward_versions.tolist()}"
-            )
-        reward_version = int(reward_versions[0])
         switch_values = all_group["matched_at_switch"]
         count_1 = int((switch_values == 1).sum())
         count_2 = int((switch_values == 2).sum())
@@ -445,7 +404,6 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                     "resource_tier": int(tier),
                     "goal_id": int(goal),
                     "source": str(source),
-                    "reward_version": reward_version,
                     "matched_at_switch": int(matched),
                     "comparison_group": f"{source}_switch_{matched}",
                     "group_label": (
@@ -466,9 +424,6 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                     "goal_progress_mean": nan,
                     "goal_progress_ci95_low": nan,
                     "goal_progress_ci95_high": nan,
-                    "goal_quality_progress_mean": nan,
-                    "goal_quality_progress_ci95_low": nan,
-                    "goal_quality_progress_ci95_high": nan,
                     "best_goal_progress_mean": nan,
                     "best_goal_progress_ci95_low": nan,
                     "best_goal_progress_ci95_high": nan,
@@ -490,16 +445,12 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             bl = part["bl_spent"].to_numpy(dtype=float)
             score = part["biscuit_score"].to_numpy(dtype=float)
             goal_progress = part["goal_progress"].to_numpy(dtype=float)
-            goal_quality_progress = part["goal_quality_progress"].to_numpy(dtype=float)
             best_goal_progress = part["best_goal_progress"].to_numpy(dtype=float)
             mcts_reward = part["mcts_reward"].to_numpy(dtype=float)
 
             success_rate = float(np.mean(achieved))
             sr_lo, sr_hi = proportion_ci(achieved)
             progress_lo, progress_hi = bootstrap_ci(goal_progress, n_boot, rng)
-            quality_progress_lo, quality_progress_hi = bootstrap_ci(
-                goal_quality_progress, n_boot, rng
-            )
             best_progress_lo, best_progress_hi = bootstrap_ci(best_goal_progress, n_boot, rng)
             reward_lo, reward_hi = bootstrap_ci(mcts_reward, n_boot, rng)
             bg_lo, bg_hi = bootstrap_ci(bg, n_boot, rng)
@@ -509,7 +460,6 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "resource_tier": int(tier),
                 "goal_id": int(goal),
                 "source": str(source),
-                "reward_version": reward_version,
                 "matched_at_switch": int(matched),
                 "comparison_group": f"{source}_switch_{matched}",
                 "group_label": (
@@ -532,18 +482,6 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "goal_progress_mean": float(np.mean(goal_progress)),
                 "goal_progress_ci95_low": max(0.0, progress_lo) if np.isfinite(progress_lo) else np.nan,
                 "goal_progress_ci95_high": min(1.0, progress_hi) if np.isfinite(progress_hi) else np.nan,
-                "goal_quality_progress_mean": (
-                    float(np.nanmean(goal_quality_progress))
-                    if np.isfinite(goal_quality_progress).any() else np.nan
-                ),
-                "goal_quality_progress_ci95_low": (
-                    max(0.0, quality_progress_lo)
-                    if np.isfinite(quality_progress_lo) else np.nan
-                ),
-                "goal_quality_progress_ci95_high": (
-                    min(1.0, quality_progress_hi)
-                    if np.isfinite(quality_progress_hi) else np.nan
-                ),
                 "best_goal_progress_mean": float(np.mean(best_goal_progress)),
                 "best_goal_progress_ci95_low": max(0.0, best_progress_lo) if np.isfinite(best_progress_lo) else np.nan,
                 "best_goal_progress_ci95_high": min(1.0, best_progress_hi) if np.isfinite(best_progress_hi) else np.nan,

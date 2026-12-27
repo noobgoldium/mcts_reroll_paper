@@ -62,7 +62,6 @@ def _validate_integer_domain(df: pd.DataFrame, column: str, low: int, high: int,
         raise ValueError(f"{path}: {column} must be in [{low}, {high}]")
 
 
-
 def _wilson_from_counts(successes: np.ndarray, totals: np.ndarray):
     """Vectorized 95% Wilson intervals reconstructed from integer counts."""
     successes = np.asarray(successes, dtype=np.float64)
@@ -117,23 +116,14 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         "observed_biscuit_count", "incomplete_count",
         "underexplored_stop_count", "completion_rate",
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
-        "goal_quality_progress_mean", "goal_quality_progress_ci95_low",
-        "goal_quality_progress_ci95_high", "reward_version",
         "best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high",
         "mcts_reward_mean", "mcts_reward_ci95_low", "mcts_reward_ci95_high",
     ]
     _numeric(df, numeric, path)
     _validate_integer_domain(df, "goal_id", 0, 9, path)
     _validate_integer_domain(df, "resource_tier", 0, 4, path)
-    if "reward_version" in df.columns:
-        _validate_integer_domain(df, "reward_version", 1, 2, path)
-    biscuit_counts = df["biscuit_count"].dropna().to_numpy(dtype=float)
-    if (
-        not np.isfinite(biscuit_counts).all()
-        or not np.equal(biscuit_counts, np.floor(biscuit_counts)).all()
-        or (biscuit_counts < 0).any()
-    ):
-        raise ValueError(f"{path}: biscuit_count must contain non-negative integers")
+    if (df["biscuit_count"] < 0).any():
+        raise ValueError(f"{path}: biscuit_count cannot be negative")
     for count_column in (
         "success_count", "partial_progress_count",
         "observed_biscuit_count", "incomplete_count",
@@ -228,10 +218,19 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
         df.loc[valid, "success_ci95_low"] = np.minimum(low.to_numpy(), rate.to_numpy())
         df.loc[valid, "success_ci95_high"] = np.maximum(high.to_numpy(), rate.to_numpy())
 
+    for column in ("success_rate", "success_ci95_low", "success_ci95_high"):
+        vals = df[column].dropna()
+        if ((vals < -1e-9) | (vals > 1.0 + 1e-9)).any():
+            raise ValueError(f"{path}: {column} must be within [0, 1]")
+    ci = df[["success_ci95_low", "success_rate", "success_ci95_high"]]
+    valid = ci.notna().all(axis=1)
+    if (ci.loc[valid, "success_ci95_low"] > ci.loc[valid, "success_rate"]).any() or (
+        ci.loc[valid, "success_rate"] > ci.loc[valid, "success_ci95_high"]
+    ).any():
+        raise ValueError(f"{path}: Q1 success CI bounds must satisfy low <= rate <= high")
+
     progress_fields = (
         "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
-        "goal_quality_progress_mean", "goal_quality_progress_ci95_low",
-        "goal_quality_progress_ci95_high",
         "best_goal_progress_mean", "best_goal_progress_ci95_low",
         "best_goal_progress_ci95_high",
     )
@@ -242,8 +241,6 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
                 raise ValueError(f"{path}: {column} must be within [0, 1]")
     for mean_column, low_column, high_column in (
         ("goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high"),
-        ("goal_quality_progress_mean", "goal_quality_progress_ci95_low",
-         "goal_quality_progress_ci95_high"),
         ("best_goal_progress_mean", "best_goal_progress_ci95_low", "best_goal_progress_ci95_high"),
     ):
         if all(column in df.columns for column in (mean_column, low_column, high_column)):

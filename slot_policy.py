@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""슬롯 인식 정책 모델 (preprocess.py 의 merged_v3/parquet_v4 스키마 전용).
+"""슬롯 인식 정책 모델 (preprocess.py 의 merged_v3/parquet_v3 스키마 전용).
 
 q1_classifier.py --arch slot 으로 호출된다. 기존 MLP 경로(--arch mlp)와 체크포인트/캐시를
 공유하지 않는다 (checkpoint["arch"] == "slot").
@@ -35,7 +35,7 @@ from q1_classifier import (
 )
 
 ARCH = "slot"
-PARQUET_SCHEMA_VERSION = b"4"
+PARQUET_SCHEMA_VERSION = b"3"
 N_ACT = len(ACTIONS)                       # 0=일반, 1..4=빛도우 슬롯0..3, 5=STOP
 CONT_COLS = [
     "state_progress_mean", "state_matched_mean", "state_bg_mean",

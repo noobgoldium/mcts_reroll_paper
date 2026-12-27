@@ -83,9 +83,6 @@ def _q1_groups(df: pd.DataFrame) -> list[str]:
     known = [key for key in Q1_GROUPS if key in available]
     if known:
         return known
-    # Fixed-cohort analysis appends _reward_v1/_reward_v2 to keep output
-    # keys distinct when old and new reward datasets are analyzed separately.
-    return sorted(available)
     raise ValueError(f"Q1 summary contains no recognized comparison groups: {sorted(available)}")
 
 
@@ -196,17 +193,10 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
     print(f"Q1 그래프 저장: {out_path}")
 
 
-def plot_q1_progress(
-    df: pd.DataFrame,
-    out_path: str,
-    metric: str = "goal_progress",
-) -> None:
-    """Plot terminal matched-slot progress or continuous option-tier proximity."""
-    mean_column = f"{metric}_mean"
-    low_column = f"{metric}_ci95_low"
-    high_column = f"{metric}_ci95_high"
+def plot_q1_progress(df: pd.DataFrame, out_path: str) -> None:
+    """Plot the mean fraction of required goal slots matched at the final state."""
     required = {
-        mean_column, low_column, high_column,
+        "goal_progress_mean", "goal_progress_ci95_low", "goal_progress_ci95_high",
         "biscuit_count", "goal_id", "resource_tier", "comparison_group",
     }
     missing = required - set(df.columns)
@@ -222,13 +212,8 @@ def plot_q1_progress(
         nrows, ncols, figsize=(14, 5.5 * nrows),
         sharey=False, squeeze=False, constrained_layout=True,
     )
-    subtitle = (
-        "fraction of required target slots matched"
-        if metric == "goal_progress"
-        else "continuous option-tier proximity to the required target"
-    )
     fig.suptitle(
-        f"Q1 — Mean terminal {metric.replace('_', ' ')}\n({subtitle})",
+        "Q1 — Mean terminal goal progress\n(fraction of required target slots matched)",
         fontsize=13, fontweight="bold", color=TEXT_PRI,
     )
 
@@ -251,9 +236,9 @@ def plot_q1_progress(
                     labels.append("")
                     continue
                 record = lookup.loc[key]
-                mean = float(record[mean_column])
-                lo = record[low_column]
-                hi = record[high_column]
+                mean = float(record["goal_progress_mean"])
+                lo = record["goal_progress_ci95_low"]
+                hi = record["goal_progress_ci95_high"]
                 lo_errs.append(max(0.0, mean - float(lo)) if pd.notna(lo) else 0.0)
                 hi_errs.append(max(0.0, float(hi) - mean) if pd.notna(hi) else 0.0)
                 heights.append(mean)
@@ -461,14 +446,6 @@ def main():
         plot_q1(q1_df, str(out / "q1_plot.png"))
         if "goal_progress_mean" in q1_df.columns:
             plot_q1_progress(q1_df, str(out / "q1_progress_plot.png"))
-        if (
-            "goal_quality_progress_mean" in q1_df.columns
-            and q1_df["goal_quality_progress_mean"].notna().any()
-        ):
-            plot_q1_progress(
-                q1_df, str(out / "q1_quality_progress_plot.png"),
-                metric="goal_quality_progress",
-            )
     if args.q2:
         plot_q2(read_q2_summary(args.q2), str(out / "q2_plot.png"))
 

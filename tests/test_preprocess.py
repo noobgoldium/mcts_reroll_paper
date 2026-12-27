@@ -105,10 +105,6 @@ class MergedV3PreprocessTests(unittest.TestCase):
         self.assertEqual(result["rows"], 5)
         table = pq.read_table(self.parquet_dir / "baseline_t0.parquet")
         self.assertIn("light_session_active", table.column_names)
-        self.assertIn("goal_quality_progress", table.column_names)
-        self.assertTrue(
-            (table["goal_quality_progress"].to_numpy() == 0.0).all()
-        )
         self.assertIn("bl_remaining_at_switch", table.column_names)
         for slot in range(4):
             self.assertIn(f"slot{slot}_match_x", table.column_names)
