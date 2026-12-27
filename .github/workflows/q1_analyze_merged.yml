@@ -1,4 +1,4 @@
-name: Q1 Transition Analysis (general + fixed_1)
+name: Q1 Transition Analysis (general + fixed_1 + fixed_2)
 
 on:
   workflow_dispatch:
@@ -94,7 +94,7 @@ jobs:
           print(f"Combined {len(files)} tier summaries: {len(frame)} groups")
           print("Sources:", sorted(frame["source"].unique().tolist()))
           if set(frame["source"].unique()) != {"combined"}:
-              raise SystemExit("Q1 summaries must pool general and fixed_1 into source=combined")
+              raise SystemExit("Q1 summaries must pool general, fixed_1, and fixed_2 into source=combined")
           PY
           python q1_transition_quality_analysis.py --plot-summary out/q1_transition_quality.csv
 
