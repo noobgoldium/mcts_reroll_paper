@@ -6,8 +6,8 @@ irrespective of goal achievement or trajectory completion. The raw CSV is read
 in chunks and reduced to one compact episode record before the next file is
 downloaded. No fixed_2 or q1_compare input is used.
 
-relative_goal_q is a post-hoc reward proxy:
-    (2 * best_relative_goal_quality)^3 + (score_at_best_quality / 200) * 0.1
+relative_goal_q is a post-hoc reward proxy at the last observed state:
+    (2 * last_relative_goal_quality)^3 + (score_at_last_observed / 200) * 0.1
 It is not an MCTS tree Q-value.
 """
 from __future__ import annotations
@@ -41,9 +41,6 @@ KEY_COLUMNS = ["biscuit_id"]
 CHUNK_ROWS = 50_000
 BOOT_MAX_N = 20_000
 BOOT_BATCH = 100
-SOURCES = ("general", "fixed_1")
-
-
 def _fixed_chunk_integrity(frame: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
     """Check mask stability and locked-slot values within a chunk."""
     grouped = frame.groupby("biscuit_id", sort=False)
@@ -397,8 +394,8 @@ def run_huggingface(args) -> pd.DataFrame:
             f"merged_v3 general/fixed_1 CSVs not found for tier {tier} in {args.repo_id}"
         )
 
-    # Resolve remote file sizes before downloading, so a file too large for the
-    # runner is rejected before consuming the remaining disk.
+    # Resolve remote file sizes before deciding between bounded local download
+    # and direct remote streaming.
     infos = api.get_paths_info(
         args.repo_id, paths=[filename for filename, _ in matches], repo_type="dataset"
     )
