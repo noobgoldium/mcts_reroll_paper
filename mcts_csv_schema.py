@@ -53,6 +53,9 @@ FIXED_HEADER = (
     STATE_COLUMNS + DECISION_COLUMNS + FIXED_COLUMNS +
     STATE_STAT_COLUMNS + SLOT_COLUMNS + ACTION_STAT_COLUMNS
 )
+LEGACY_FIXED_HEADER = [
+    column for column in FIXED_HEADER if column != "fixed_slot_policy_version"
+]
 
 Q1_COMPARE_HEADER = [
     "goal_id", "resource_tier", "biscuit_id", "initial_seed", "policy_seed",
@@ -79,12 +82,19 @@ def expected_header(kind: str) -> list[str]:
     raise ValueError(f"unknown merged_v3 kind: {kind}")
 
 
-def validate_header(header: Iterable[str], kind: str, source: str = "<header>") -> list[str]:
+def validate_header(
+    header: Iterable[str],
+    kind: str,
+    source: str = "<header>",
+    allow_legacy_fixed: bool = False,
+) -> list[str]:
     actual = list(header)
     expected = expected_header(kind)
     if len(actual) != len(set(actual)):
         duplicates = sorted({name for name in actual if actual.count(name) > 1})
         raise ValueError(f"{source}: duplicate CSV header names: {duplicates}")
+    if kind == "fixed" and allow_legacy_fixed and actual == LEGACY_FIXED_HEADER:
+        return actual
     if actual != expected:
         missing = [name for name in expected if name not in actual]
         extra = [name for name in actual if name not in expected]
@@ -103,19 +113,31 @@ def validate_header(header: Iterable[str], kind: str, source: str = "<header>") 
     return actual
 
 
-def validate_csv_file(path: str | Path, kind: str, check_rows: bool = False) -> list[str]:
+def validate_csv_file(
+    path: str | Path,
+    kind: str,
+    check_rows: bool = False,
+    allow_legacy_fixed: bool = False,
+) -> list[str]:
     path = Path(path)
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames:
             raise ValueError(f"{path}: CSV has no header")
-        header = validate_header(reader.fieldnames, kind, str(path))
+        header = validate_header(
+            reader.fieldnames, kind, str(path),
+            allow_legacy_fixed=allow_legacy_fixed,
+        )
         if check_rows:
+            legacy_fixed = kind == "fixed" and reader.fieldnames == LEGACY_FIXED_HEADER
             for line_no, row in enumerate(reader, start=2):
                 if kind == "q1_compare":
                     validate_q1_compare_row(row, path, line_no)
                 else:
-                    validate_mcts_row(row, kind, path, line_no)
+                    validate_mcts_row(
+                        row, kind, path, line_no,
+                        allow_legacy_fixed=allow_legacy_fixed and legacy_fixed,
+                    )
     return header
 
 
@@ -126,7 +148,13 @@ def _int(row: dict, field: str, path: Path, line_no: int) -> int:
         raise ValueError(f"{path}:{line_no}: invalid integer {field}={row.get(field)!r}") from exc
 
 
-def validate_mcts_row(row: dict, kind: str, path: Path, line_no: int) -> None:
+def validate_mcts_row(
+    row: dict,
+    kind: str,
+    path: Path,
+    line_no: int,
+    allow_legacy_fixed: bool = False,
+) -> None:
     if kind not in ("general", "fixed"):
         raise ValueError(f"{path}:{line_no}: invalid MCTS kind {kind}")
     tier = _int(row, "resource_tier", path, line_no)
@@ -155,12 +183,18 @@ def validate_mcts_row(row: dict, kind: str, path: Path, line_no: int) -> None:
             raise ValueError(f"{path}:{line_no}: best_action is not legal")
     if kind == "fixed":
         mask = _int(row, "fixed_slot_mask", path, line_no)
-        version = _int(row, "fixed_slot_policy_version", path, line_no)
         if not 0 <= mask < 16:
             raise ValueError(f"{path}:{line_no}: fixed_slot_mask outside 0..15")
-        if version != 1:
+        if "fixed_slot_policy_version" in row:
+            version = _int(row, "fixed_slot_policy_version", path, line_no)
+            if version != 1:
+                raise ValueError(
+                    f"{path}:{line_no}: unsupported fixed_slot_policy_version={version}; expected 1"
+                )
+        elif not allow_legacy_fixed:
             raise ValueError(
-                f"{path}:{line_no}: unsupported fixed_slot_policy_version={version}; expected 1"
+                f"{path}:{line_no}: missing fixed_slot_policy_version; "
+                "legacy fixed data requires explicit opt-in"
             )
 
 

@@ -37,7 +37,11 @@ REQUIRED = [
 ]
 
 
-def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
+def aggregate_file(
+    path: str,
+    schema_kind: str = "general",
+    allow_legacy_fixed: bool = False,
+) -> pd.DataFrame:
     """한 CSV(tier x goal)를 biscuit 단위 결과 1행으로 축약한다.
 
     progress/bg_spent/bl_spent/biscuit_score/goal_achieved는 각 결정 시점의
@@ -46,12 +50,16 @@ def aggregate_file(path: str, schema_kind: str = "general") -> pd.DataFrame:
     legal_mask/visits를 함께 검사해 실제 완료 경로인지 판정한다.
     """
     header = pd.read_csv(path, nrows=0).columns.tolist()
-    validate_mcts_header(header, schema_kind, path)
+    validate_mcts_header(
+        header, schema_kind, path,
+        allow_legacy_fixed=allow_legacy_fixed,
+    )
     missing = set(REQUIRED) - set(header)
     if missing:
         raise ValueError(f"{path}: 필수 컬럼 누락 {sorted(missing)}")
     fixed_columns = (
-        ["fixed_slot_mask", "fixed_slot_policy_version"]
+        ["fixed_slot_mask"]
+        + (["fixed_slot_policy_version"] if "fixed_slot_policy_version" in header else [])
         + [
             name
             for slot in range(4)

@@ -164,7 +164,21 @@ def load_slot_events(sources):
         for path in files:
             header = pd.read_csv(path, nrows=0).columns.tolist()
             schema_kind = "general" if source_label == "general" else "fixed"
-            validate_mcts_header(header, schema_kind, path)
+            legacy_fixed = (
+                schema_kind == "fixed"
+                and "fixed_slot_policy_version" not in header
+            )
+            if legacy_fixed and source_label == "fixed_1":
+                print(
+                    f"  Q2 제외: 구버전 fixed_1 CSV {os.path.basename(path)} "
+                    "(MCTS 내부 고정 슬롯 보장 없음)",
+                    flush=True,
+                )
+                continue
+            validate_mcts_header(
+                header, schema_kind, path,
+                allow_legacy_fixed=(legacy_fixed and source_label == "fixed_2"),
+            )
             missing = sorted(expected - set(header))
             if missing:
                 raise ValueError(

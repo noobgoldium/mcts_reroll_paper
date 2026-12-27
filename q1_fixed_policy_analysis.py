@@ -23,7 +23,10 @@ def load_policy(csv_dir: str, pattern: str, fixed_slots: int) -> pd.DataFrame:
     frames = []
     for i, path in enumerate(files, 1):
         try:
-            df = aggregate_file(path, schema_kind="fixed")
+            df = aggregate_file(
+                path, schema_kind="fixed",
+                allow_legacy_fixed=(fixed_slots == 2),
+            )
         except ValueError as exc:
             if "fixed_slot_policy_version" in str(exc):
                 print(

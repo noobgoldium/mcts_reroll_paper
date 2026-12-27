@@ -212,8 +212,14 @@ def transform(df: pd.DataFrame) -> tuple[dict, dict]:
     return out, stats
 
 
-def convert_group(csv_dir: str, pattern: str, out_path: Path,
-                  chunksize: int, kind: str) -> tuple[int, dict]:
+def convert_group(
+    csv_dir: str,
+    pattern: str,
+    out_path: Path,
+    chunksize: int,
+    kind: str,
+    allow_legacy_fixed: bool = False,
+) -> tuple[int, dict]:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -232,7 +238,18 @@ def convert_group(csv_dir: str, pattern: str, out_path: Path,
         for i, path in enumerate(files, 1):
             header = pd.read_csv(path, nrows=0).columns.tolist()
             from mcts_csv_schema import validate_header
-            validate_header(header, kind, str(path))
+            legacy_fixed = kind == "fixed" and "fixed_slot_policy_version" not in header
+            if legacy_fixed and not allow_legacy_fixed:
+                print(
+                    f"  구버전 fixed CSV 제외: {os.path.basename(path)} "
+                    "(fixed_slot_policy_version 없음)",
+                    flush=True,
+                )
+                continue
+            validate_header(
+                header, kind, str(path),
+                allow_legacy_fixed=(legacy_fixed and allow_legacy_fixed),
+            )
             missing = set(REQUIRED) - set(header)
             if missing:
                 raise ValueError(f"{path}: 필수 학습 컬럼 누락 {sorted(missing)}")
@@ -346,7 +363,10 @@ def main():
         print(f"\n[{name}] {pattern}")
         out_path = Path(args.out_dir) / out_name
         kind = "general" if name == "baseline" else "fixed"
-        n, _ = convert_group(args.csv_dir, pattern, out_path, args.chunksize, kind)
+        n, _ = convert_group(
+            args.csv_dir, pattern, out_path, args.chunksize, kind,
+            allow_legacy_fixed=(name == "fixed_2"),
+        )
         if n and args.verify > 0:
             verify_group(args.csv_dir, pattern, out_path, args.verify)
         total += n
