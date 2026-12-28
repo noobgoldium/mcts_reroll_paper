@@ -105,7 +105,9 @@ def plot_q1(df: pd.DataFrame, out_path: str) -> None:
 
     bar_w = min(0.35, 0.82 / len(groups))
     x = np.arange(len(tiers))
-    lookup = df.set_index(["goal_id", "resource_tier", "comparison_group"], verify_integrity=True)
+    lookup = df.set_index(["goal_id", "resource_tier", "comparison_group"])
+    if not lookup.index.is_unique:
+        raise ValueError("duplicate (goal_id, resource_tier, comparison_group) rows in Q1 summary")
 
     for idx, goal in enumerate(goals):
         row, col = divmod(idx, ncols)
@@ -229,9 +231,9 @@ def plot_q1_progress(
 
     bar_w = min(0.35, 0.82 / len(groups))
     x = np.arange(len(tiers))
-    lookup = df.set_index(
-        ["goal_id", "resource_tier", "comparison_group"], verify_integrity=True
-    )
+    lookup = df.set_index(["goal_id", "resource_tier", "comparison_group"])
+    if not lookup.index.is_unique:
+        raise ValueError("duplicate (goal_id, resource_tier, comparison_group) rows in Q1 summary")
     for idx, goal in enumerate(goals):
         row, col = divmod(idx, ncols)
         ax = axes[row][col]

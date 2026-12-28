@@ -181,6 +181,12 @@ def read_q1_summary(path: str | Path) -> pd.DataFrame:
             np.isfinite(success_counts) & np.isfinite(totals) & (totals > 0)
         )
         if count_mask.any():
+            # A column read in as all-whole-number values (e.g. every rate in
+            # a small CSV happens to be exactly 0.0 or 1.0) can be inferred as
+            # int64 by pandas. Force float64 before writing the recomputed
+            # Wilson bounds back in, or pandas >=3 raises LossySetitemError.
+            for column in ("success_rate", "success_ci95_low", "success_ci95_high"):
+                df[column] = df[column].astype(float)
             expected_rate, expected_low, expected_high = _wilson_from_counts(
                 success_counts[count_mask], totals[count_mask]
             )

@@ -45,6 +45,7 @@ def _raw_row(kind: str, tier: int = 0, goal: int = 0, biscuit_id: int = 0):
     if kind == "fixed":
         row["fixed_slot_mask"] = "3"
         row["light_session_active"] = "1"
+        row["fixed_slot_policy_version"] = "1"
     for opt in range(12):
         row[f"opt{opt}_tier"] = "1"
     for t in range(5):

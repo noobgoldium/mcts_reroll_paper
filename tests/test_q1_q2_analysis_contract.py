@@ -153,7 +153,7 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
     assert summary.loc[0, "mcts_reward_mean"] == pytest.approx(3.435)
 
 
-def test_q1_analysis_excludes_censored_search_paths(tmp_path):
+def test_q1_analysis_includes_censored_search_paths_as_diagnostic(tmp_path):
     import csv
 
     path = tmp_path / "biscuit_tier_0_goal_0.csv"
@@ -193,7 +193,12 @@ def test_q1_analysis_excludes_censored_search_paths(tmp_path):
     summary = analyze(biscuits, n_boot=0, seed=42)
     assert len(summary) == 1
     result = summary.iloc[0]
-    assert int(result["biscuit_count"]) == 1
+    # Design: every observed switch trajectory is kept (sample inclusion is not
+    # decided by completion), so biscuit_count == observed_biscuit_count here.
+    # Completion is reported only as a separate diagnostic (incomplete_count /
+    # completion_rate), which lets partial/censored progress still be compared
+    # by achievement percentage even when the goal was never fully reached.
+    assert int(result["biscuit_count"]) == 2
     assert int(result["observed_biscuit_count"]) == 2
     assert int(result["incomplete_count"]) == 1
     assert result["completion_rate"] == pytest.approx(0.5)
@@ -284,7 +289,7 @@ def test_fixed_slot_integrity_detects_historical_general_reroll_violation(tmp_pa
     assert bool(biscuits.loc[41, "fixed_slot_integrity"]) is False
 
 
-def test_q1_loader_skips_legacy_fixed_csv_without_enforcement_version(tmp_path):
+def test_q1_loader_audits_legacy_fixed_csv_without_enforcement_version(tmp_path):
     import csv
 
     header = [
@@ -307,10 +312,17 @@ def test_q1_loader_skips_legacy_fixed_csv_without_enforcement_version(tmp_path):
         writer.writeheader()
         writer.writerow(row)
 
+    # Legacy fixed CSVs (no fixed_slot_policy_version column) are no longer
+    # rejected outright: they are accepted with allow_legacy_fixed=True and
+    # independently audited per-episode via fixed_slot_mask continuity
+    # (see aggregate_file's fixed_slot_integrity check). A single-row episode
+    # like this one has nothing to contradict, so it is kept.
     frames = _load_source_records(
         str(tmp_path), "fixed_1_tier_*_goal_*.csv", "fixed", "fixed_1"
     )
-    assert frames == []
+    assert len(frames) == 1
+    assert len(frames[0]) == 1
+    assert bool(frames[0].iloc[0]["fixed_slot_integrity"]) is True
 
 
 def test_fixed_header_legacy_compatibility_is_explicit_opt_in():
