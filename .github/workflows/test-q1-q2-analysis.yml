@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - fix/q1-q2-analysis-contract
     paths:
       - "analysis_io.py"
       - "mcts_engine.cpp"

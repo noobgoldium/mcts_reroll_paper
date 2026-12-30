@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - fix/merged-v3-end-to-end-compat
     paths:
       - "mcts_engine.cpp"
       - "mcts_fixed_slots.cpp"
