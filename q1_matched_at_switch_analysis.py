@@ -13,6 +13,14 @@ Q1 관측 분석: general/fixed_1 데이터에서 실제 빛도우 전환이 일
 
 Usage:
   python q1_matched_at_switch_analysis.py --csv-dir merged --fixed1-dir fixed_1 --output q1_switch_summary.csv
+분석 규칙(추가, 효율):
+- bg_spent(일반도우 리롤 수)와 bl_spent(빛도우 리롤 수)는 서로 다른 자원이라
+  단순히 더해서 "총 소모량"으로 쓸 수 없다. 실제 게임 교환비를 바탕으로 한
+  general-dough-equivalent 비용으로 환산해 효율(품질/비용)을 계산한다
+  (GENERAL_DOUGH_PER_LIGHT_DOUGH 참고).
+- 효율은 그룹 평균의 비율(ratio-of-means)로 추정하고, 동일 에피소드를 쌍으로
+  재표본해 신뢰구간을 구한다(개별 에피소드 비율은 비용이 0에 가까울 때
+  발산하므로 쓰지 않는다).
 """
 import argparse
 import glob
@@ -39,6 +47,19 @@ REQUIRED = [
     "visits_light_2", "visits_light_3", "visits_stop",
     "bg_spent", "bl_spent", "biscuit_score", "progress",
 ]
+
+# 실제 게임 경제 기반 교환비: "구린"(최하위) 비스킷 1개를 분해하면
+#   - 100% 확률로 일반도우 120개
+#   - 1/2 확률로 빛도우 3개 (기댓값 1.5개)
+# 를 얻는다. 같은 분해 행위에서 고정 비율로 함께 나오므로, 두 자원의
+# 상대적 획득 비용(교환비)은 120 / 1.5 = 80, 즉 빛도우 1개 ≈ 일반도우 80개다.
+# 이 비율로 bl_spent를 일반도우 단위로 환산해 bg_spent와 더한다.
+TRASH_BISCUIT_GENERAL_DOUGH_YIELD = 120.0
+TRASH_BISCUIT_LIGHT_DOUGH_YIELD = 3.0
+TRASH_BISCUIT_LIGHT_DOUGH_PROBABILITY = 0.5
+GENERAL_DOUGH_PER_LIGHT_DOUGH = TRASH_BISCUIT_GENERAL_DOUGH_YIELD / (
+    TRASH_BISCUIT_LIGHT_DOUGH_YIELD * TRASH_BISCUIT_LIGHT_DOUGH_PROBABILITY
+)  # == 80.0
 
 
 def aggregate_file(
@@ -213,12 +234,16 @@ def aggregate_file(
         np.power(out["goal_progress"] * 2.0, 3.0)
         + (out["biscuit_score"] / 200.0) * 0.1
     )
+    # General-dough-equivalent total cost; see GENERAL_DOUGH_PER_LIGHT_DOUGH.
+    out["resource_cost_g_equiv"] = (
+        out["bg_spent"] + out["bl_spent"] * GENERAL_DOUGH_PER_LIGHT_DOUGH
+    )
     out = out[key + [
         "matched_at_switch", "goal_achieved", "terminal_reason",
         "trajectory_complete", "underexplored_stop", "fixed_slot_integrity",
         "decision_step", "goal_progress",
         "best_goal_progress", "goal_quality", "best_goal_quality", "mcts_reward",
-        "bg_spent", "bl_spent", "biscuit_score",
+        "bg_spent", "bl_spent", "resource_cost_g_equiv", "biscuit_score",
     ]]
     out["matched_at_switch"] = out["matched_at_switch"].astype(int)
     out["terminal_reason"] = out["terminal_reason"].astype(int)
@@ -321,6 +346,68 @@ def bootstrap_ci(values: np.ndarray, n_boot: int, rng: np.random.Generator):
     return float(lo), float(hi)
 
 
+RATIO_BOOT_MAX_N = 20_000
+RATIO_BOOT_BATCH = 200
+
+
+def ratio_bootstrap(
+    numerator: np.ndarray,
+    denominator: np.ndarray,
+    n_boot: int,
+    rng: np.random.Generator,
+):
+    """Point estimate and CI for mean(numerator)/mean(denominator).
+
+    A ratio of per-episode means (not the mean of per-episode ratios): an
+    individual episode's cost can be 0 or near 0 (e.g. it never left the
+    initial state), which makes a per-episode quality/cost ratio diverge.
+    Resampling episodes jointly (same draw indexes both arrays) keeps the
+    numerator/denominator pairing intact across the bootstrap.
+    """
+    numerator = np.asarray(numerator, dtype=np.float64)
+    denominator = np.asarray(denominator, dtype=np.float64)
+    valid = np.isfinite(numerator) & np.isfinite(denominator)
+    numerator, denominator = numerator[valid], denominator[valid]
+    if numerator.size < 2 or denominator.sum() <= 0:
+        return np.nan, np.nan, np.nan
+
+    point = float(numerator.mean() / denominator.mean())
+    if n_boot <= 0:
+        return point, np.nan, np.nan
+
+    size = numerator.size
+    if size > RATIO_BOOT_MAX_N:
+        # Delta-method normal approximation for the ratio of two means,
+        # equivalent to the bootstrap at this sample size but far cheaper.
+        num_mean, den_mean = numerator.mean(), denominator.mean()
+        num_var, den_var = numerator.var(ddof=1), denominator.var(ddof=1)
+        cov = np.cov(numerator, denominator, ddof=1)[0, 1]
+        ratio_var = (
+            num_var / (num_mean ** 2)
+            + den_var / (den_mean ** 2)
+            - 2.0 * cov / (num_mean * den_mean)
+        ) * (point ** 2) / size
+        half = 1.96 * np.sqrt(max(ratio_var, 0.0))
+        return point, point - half, point + half
+
+    ratios = []
+    remaining = n_boot
+    while remaining > 0:
+        b = min(RATIO_BOOT_BATCH, remaining)
+        idx = rng.integers(0, size, size=(b, size))
+        num_means = numerator[idx].mean(axis=1)
+        den_means = denominator[idx].mean(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ratios.append(np.where(den_means > 0, num_means / den_means, np.nan))
+        remaining -= b
+    ratios = np.concatenate(ratios)
+    ratios = ratios[np.isfinite(ratios)]
+    if ratios.size == 0:
+        return point, np.nan, np.nan
+    lo, hi = np.quantile(ratios, [0.025, 0.975])
+    return point, float(lo), float(hi)
+
+
 def proportion_ci(values: np.ndarray, confidence_z: float = 1.959963984540054):
     """Wilson score interval for a binary proportion; always remains in [0, 1]."""
     values = np.asarray(values, dtype=np.float64)
@@ -380,6 +467,13 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
     for column, default in defaults.items():
         if column not in biscuits.columns:
             biscuits[column] = default
+    if "resource_cost_g_equiv" not in biscuits.columns:
+        if {"bg_spent", "bl_spent"}.issubset(biscuits.columns):
+            biscuits["resource_cost_g_equiv"] = (
+                biscuits["bg_spent"] + biscuits["bl_spent"] * GENERAL_DOUGH_PER_LIGHT_DOUGH
+            )
+        else:
+            biscuits["resource_cost_g_equiv"] = np.nan
 
     allowed_sources = {"general", "fixed_1"}
     unsupported = ~biscuits["source"].astype(str).isin(allowed_sources)
@@ -480,6 +574,15 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                     "bl_spent_mean": nan,
                     "bl_spent_ci95_low": nan,
                     "bl_spent_ci95_high": nan,
+                    "resource_cost_g_equiv_mean": nan,
+                    "resource_cost_g_equiv_ci95_low": nan,
+                    "resource_cost_g_equiv_ci95_high": nan,
+                    "efficiency_quality_per_1k_cost": nan,
+                    "efficiency_quality_ci95_low": nan,
+                    "efficiency_quality_ci95_high": nan,
+                    "efficiency_success_per_1k_cost": nan,
+                    "efficiency_success_ci95_low": nan,
+                    "efficiency_success_ci95_high": nan,
                     "score_mean": nan,
                 })
                 continue
@@ -487,6 +590,7 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             achieved = part["goal_achieved"].to_numpy(dtype=float)
             bg = part["bg_spent"].to_numpy(dtype=float)
             bl = part["bl_spent"].to_numpy(dtype=float)
+            cost = part["resource_cost_g_equiv"].to_numpy(dtype=float)
             score = part["biscuit_score"].to_numpy(dtype=float)
             goal_progress = part["goal_progress"].to_numpy(dtype=float)
             best_goal_progress = part["best_goal_progress"].to_numpy(dtype=float)
@@ -503,6 +607,19 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
             reward_lo, reward_hi = bootstrap_ci(mcts_reward, n_boot, rng)
             bg_lo, bg_hi = bootstrap_ci(bg, n_boot, rng)
             bl_lo, bl_hi = bootstrap_ci(bl, n_boot, rng)
+            cost_lo, cost_hi = bootstrap_ci(cost, n_boot, rng)
+            # Efficiency = outcome per unit of general-dough-equivalent resource
+            # spent, expressed per 1000 cost units for a readable scale (tier
+            # budgets range from ~3.2k to ~103k general dough). Estimated as a
+            # ratio of means (not mean of per-episode ratios): see
+            # ratio_bootstrap()'s docstring for why.
+            quality_for_ratio = np.where(np.isfinite(goal_quality), goal_quality, 0.0)
+            eff_q, eff_q_lo, eff_q_hi = ratio_bootstrap(
+                quality_for_ratio * 1000.0, cost, n_boot, rng
+            )
+            eff_s, eff_s_lo, eff_s_hi = ratio_bootstrap(
+                achieved * 1000.0, cost, n_boot, rng
+            )
 
             rows.append({
                 "resource_tier": int(tier),
@@ -551,6 +668,15 @@ def analyze(biscuits: pd.DataFrame, n_boot: int, seed: int) -> pd.DataFrame:
                 "bl_spent_mean": float(np.nanmean(bl)),
                 "bl_spent_ci95_low": bl_lo,
                 "bl_spent_ci95_high": bl_hi,
+                "resource_cost_g_equiv_mean": float(np.nanmean(cost)),
+                "resource_cost_g_equiv_ci95_low": cost_lo,
+                "resource_cost_g_equiv_ci95_high": cost_hi,
+                "efficiency_quality_per_1k_cost": eff_q,
+                "efficiency_quality_ci95_low": eff_q_lo,
+                "efficiency_quality_ci95_high": eff_q_hi,
+                "efficiency_success_per_1k_cost": eff_s,
+                "efficiency_success_ci95_low": eff_s_lo,
+                "efficiency_success_ci95_high": eff_s_hi,
                 "score_mean": float(np.nanmean(score)),
             })
 
@@ -600,14 +726,27 @@ def print_verdict(summary: pd.DataFrame) -> None:
         quality_a = float(a["goal_quality_mean"].iloc[0]) if "goal_quality_mean" in a else float("nan")
         quality_b = float(b["goal_quality_mean"].iloc[0]) if "goal_quality_mean" in b else float("nan")
         quality_diff = quality_b - quality_a
-        if diff > 0.01:
-            winner = "2매칭 전환 (성공률)"
+        cost_a = float(a["resource_cost_g_equiv_mean"].iloc[0]) if "resource_cost_g_equiv_mean" in a else float("nan")
+        cost_b = float(b["resource_cost_g_equiv_mean"].iloc[0]) if "resource_cost_g_equiv_mean" in b else float("nan")
+        eff_a = float(a["efficiency_quality_per_1k_cost"].iloc[0]) if "efficiency_quality_per_1k_cost" in a else float("nan")
+        eff_b = float(b["efficiency_quality_per_1k_cost"].iloc[0]) if "efficiency_quality_per_1k_cost" in b else float("nan")
+        eff_diff = eff_b - eff_a
+
+        # Raw outcome (자원 미보정) is reported for transparency, but the
+        # verdict is decided by efficiency (품질/자원비용) first: a group that
+        # reaches slightly higher quality by burning disproportionately more
+        # resource is not actually the better policy. Fall back to raw
+        # outcome only when efficiency is unavailable (e.g. both costs are 0).
+        if np.isfinite(eff_diff) and abs(eff_diff) > max(abs(eff_a), abs(eff_b)) * 0.01:
+            winner = "2매칭 전환 (효율)" if eff_diff > 0 else "1매칭 전환 (효율)"
+        elif diff > 0.01:
+            winner = "2매칭 전환 (성공률, 효율 차이 작음)"
         elif diff < -0.01:
-            winner = "1매칭 전환 (성공률)"
+            winner = "1매칭 전환 (성공률, 효율 차이 작음)"
         elif progress_diff > 0.01:
-            winner = "2매칭 전환 (목표 진행도)"
+            winner = "2매칭 전환 (목표 진행도, 효율 차이 작음)"
         elif progress_diff < -0.01:
-            winner = "1매칭 전환 (목표 진행도)"
+            winner = "1매칭 전환 (목표 진행도, 효율 차이 작음)"
         else:
             winner = "차이 작음"
         a_count = int(a["success_count"].iloc[0])
@@ -624,7 +763,10 @@ def print_verdict(summary: pd.DataFrame) -> None:
             f"(완료 경로 {b_n - int(b['incomplete_count'].iloc[0]):,}/{b_n:,}); "
             f"진행도 차이={progress_diff * 100:+.2f}%p; "
             f"연속 목표 품질={quality_a * 100:.2f}% vs {quality_b * 100:.2f}% "
-            f"(차이={quality_diff * 100:+.2f}%p) → {winner}"
+            f"(차이={quality_diff * 100:+.2f}%p); "
+            f"자원비용(일반도우 환산)={cost_a:,.0f} vs {cost_b:,.0f}; "
+            f"효율(품질/1000비용)={eff_a:.3f} vs {eff_b:.3f} "
+            f"(차이={eff_diff:+.3f}) → {winner}"
         )
 
 def main():
