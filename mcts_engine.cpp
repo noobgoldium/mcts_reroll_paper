@@ -1081,6 +1081,11 @@ struct MCTSConfig {
     int id_start = 0;      // 처리할 biscuit_id 범위 [id_start, id_end)
     int id_end = 100000;
     std::string output_path = "";
+    // Optional: when set, incremented once per completed biscuit path whose
+    // terminal row has matched_at_switch >= 0 (i.e. it actually entered a
+    // light-dough session). Used by --min_switch_samples to decide whether
+    // more biscuits are needed for a (tier, goal) that rarely switches.
+    std::atomic<uint64_t>* switch_episode_counter = nullptr;
 };
 
 // 반환: 0 = 범위 전체 완료, EXIT_INTERRUPTED = 종료 신호로 중단, 1 = I/O 오류
@@ -1118,6 +1123,10 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
         auto flush_buffer = [&](const std::vector<Record>& buf) {
             if (buf.empty()) return;
             for (const auto& r : buf) {
+                if (cfg.switch_episode_counter != nullptr
+                    && r.terminal_reason != 0 && r.matched_at_switch >= 0) {
+                    cfg.switch_episode_counter->fetch_add(1, std::memory_order_relaxed);
+                }
                 for (int t : r.tier_counts) f << t << ",";
                 f << r.progress << "," << r.bg << "," << r.bl;
                 for (int t : r.opt_max_tier) f << "," << t;
@@ -1270,7 +1279,12 @@ static void print_usage() {
         "  --n_sim N           기본 500\n"
         "  --seed N            재현 가능한 64-bit seed\n"
         "  --q1_compare        Q1-A/B paired fixed-policy experiment\n"
-        "  --q1_out PATH       Q1 비교 CSV 출력 경로\n";
+        "  --q1_out PATH       Q1 비교 CSV 출력 경로\n"
+        "  --min_switch_samples N  (tier,goal)당 빛도우 전환(matched_at_switch>=0)\n"
+        "                          에피소드를 최소 N개 확보할 때까지 biscuit_id를\n"
+        "                          추가 생성 (기본 0=비활성, 기존 동작과 완전히 동일)\n"
+        "  --max_biscuits N    위 확장의 안전 상한 (기본 n_starts*10); 도달하면\n"
+        "                          경고만 출력하고 계속 진행\n";
 }
 
 int main(int argc, char* argv[]) {
@@ -1308,6 +1322,12 @@ int main(int argc, char* argv[]) {
     std::string out_path;
     std::string q1_out_path;
     bool q1_compare = false;
+    // Opt-in: guarantee at least this many general->light-dough switch
+    // episodes per (tier, goal) by generating additional biscuits beyond
+    // n_starts when a goal rarely produces a switch. 0 = feature off
+    // (byte-identical old behavior).
+    int min_switch_samples = 0;
+    int max_biscuits = 0; // 0 = default to n_starts * 10 when the above is set
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -1330,6 +1350,8 @@ int main(int argc, char* argv[]) {
             else if (a == "--seed")            base_seed = std::stoull(need());
             else if (a == "--q1_compare")       q1_compare = true;
             else if (a == "--q1_out")           q1_out_path = need();
+            else if (a == "--min_switch_samples") min_switch_samples = std::stoi(need());
+            else if (a == "--max_biscuits")       max_biscuits = std::stoi(need());
             else { std::cerr << "[Error] 알 수 없는 인자: " << a << "\n"; print_usage(); return 2; }
         } catch (const std::exception&) {
             std::cerr << "[Error] 잘못된 값: " << a << "\n";
@@ -1413,12 +1435,57 @@ int main(int argc, char* argv[]) {
             }
             std::cout << "\n[New ] " << filename << " 생성\n";
 
+            std::atomic<uint64_t> switch_counter{ 0 };
+            if (min_switch_samples > 0) cfg.switch_episode_counter = &switch_counter;
+
             std::cout << "[Tier " << ti << " Goal " << gi << " 시작]" << std::endl;
             int status = run_mcts_pipeline(cfg);
             if (status != 0) {
                 if (status == EXIT_INTERRUPTED)
                     std::cout << "[Stop] 종료 신호 수신 → 안전 종료 (exit " << status << ")\n";
                 return status;
+            }
+
+            if (min_switch_samples > 0) {
+                uint64_t switch_total = switch_counter.load(std::memory_order_relaxed);
+                const int cap = max_biscuits > 0 ? max_biscuits : n_starts * 10;
+                int batch = cfg.id_end - cfg.id_start;
+                if (batch <= 0) batch = n_starts;
+                int next_id_start = cfg.id_end;
+
+                while (switch_total < static_cast<uint64_t>(min_switch_samples)
+                       && next_id_start < cap) {
+                    int next_id_end = std::min(cap, next_id_start + batch);
+                    if (next_id_end <= next_id_start) break;
+
+                    MCTSConfig extra_cfg = cfg;
+                    extra_cfg.id_start = next_id_start;
+                    extra_cfg.id_end = next_id_end;
+                    switch_counter.store(0, std::memory_order_relaxed);
+                    std::cout << "[Extend] " << filename << ": switch 샘플 "
+                              << switch_total << "/" << min_switch_samples
+                              << " -> biscuit_id [" << next_id_start << ", "
+                              << next_id_end << ") 추가 생성\n";
+                    status = run_mcts_pipeline(extra_cfg);
+                    if (status != 0) {
+                        if (status == EXIT_INTERRUPTED)
+                            std::cout << "[Stop] 종료 신호 수신 → 안전 종료 (exit " << status << ")\n";
+                        return status;
+                    }
+                    switch_total += switch_counter.load(std::memory_order_relaxed);
+                    next_id_start = next_id_end;
+                }
+
+                if (switch_total < static_cast<uint64_t>(min_switch_samples)) {
+                    std::cerr << "[Warn] tier=" << ti << " goal=" << gi
+                              << ": switch 샘플 " << switch_total << "/" << min_switch_samples
+                              << " 만 확보한 채 max_biscuits 상한(" << cap
+                              << ")에 도달 — 이 (tier, goal)은 표본이 희소합니다. 계속 진행합니다.\n";
+                } else {
+                    std::cout << "[Info] tier=" << ti << " goal=" << gi
+                              << ": switch 샘플 " << switch_total << "/" << min_switch_samples
+                              << " 확보 완료 (biscuit_id < " << next_id_start << ")\n";
+                }
             }
         }
     }
