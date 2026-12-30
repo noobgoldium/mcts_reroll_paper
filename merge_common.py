@@ -23,7 +23,11 @@ import math
 import os
 from pathlib import Path
 
-from mcts_csv_schema import validate_header as validate_mcts_header, validate_mcts_row
+from mcts_csv_schema import (
+    validate_header as validate_mcts_header,
+    validate_mcts_row,
+    GOAL_QUALITY_COLUMN,
+)
 
 # New columns appended by the engines (after slot3_match_score), in this order.
 ACTION_STAT_COLUMNS = [
@@ -44,17 +48,26 @@ class ChunkValidator:
 
 
 def check_action_stat_header(header: list[str], path: Path) -> bool:
-    """Return True if the 11 action-stat columns are present (must be last, in order)."""
+    """Return True if the 11 action-stat columns are present.
+
+    They must be the last header columns in order, except that a trailing
+    ``goal_quality_progress`` column (an additive, opt-in diagnostic the
+    engine may append after them) is allowed to follow.
+    """
     present = [c in header for c in ACTION_STAT_COLUMNS]
     if not any(present):
         return False
     if not all(present):
         missing = [c for c, p in zip(ACTION_STAT_COLUMNS, present) if not p]
         raise SystemExit(f"Partial action-stat columns in {path}: missing {missing}")
-    if header[-len(ACTION_STAT_COLUMNS):] != ACTION_STAT_COLUMNS:
+    tail = header
+    if tail and tail[-1] == GOAL_QUALITY_COLUMN:
+        tail = tail[:-1]
+    if tail[-len(ACTION_STAT_COLUMNS):] != ACTION_STAT_COLUMNS:
         raise SystemExit(
             f"Action-stat columns must be the last {len(ACTION_STAT_COLUMNS)} header "
-            f"columns in the documented order: {path}"
+            f"columns in the documented order (optionally followed only by "
+            f"{GOAL_QUALITY_COLUMN!r}): {path}"
         )
     return True
 

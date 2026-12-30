@@ -48,14 +48,44 @@ ACTION_STAT_COLUMNS = [
     "visits_general", "visits_light_0", "visits_light_1",
     "visits_light_2", "visits_light_3", "visits_stop", "legal_mask",
 ]
-GENERAL_HEADER = STATE_COLUMNS + DECISION_COLUMNS + STATE_STAT_COLUMNS + SLOT_COLUMNS + ACTION_STAT_COLUMNS
+# Continuous goal-achievement diagnostic the engine appends after legal_mask.
+# Mirrors goal_quality.compute_goal_quality(); see that module's docstring.
+GOAL_QUALITY_COLUMN = "goal_quality_progress"
+
+GENERAL_HEADER = (
+    STATE_COLUMNS + DECISION_COLUMNS + STATE_STAT_COLUMNS + SLOT_COLUMNS +
+    ACTION_STAT_COLUMNS + [GOAL_QUALITY_COLUMN]
+)
 FIXED_HEADER = (
     STATE_COLUMNS + DECISION_COLUMNS + FIXED_COLUMNS +
-    STATE_STAT_COLUMNS + SLOT_COLUMNS + ACTION_STAT_COLUMNS
+    STATE_STAT_COLUMNS + SLOT_COLUMNS + ACTION_STAT_COLUMNS + [GOAL_QUALITY_COLUMN]
 )
+# The historical legacy-fixed header predates both fixed_slot_policy_version
+# and goal_quality_progress; a legacy header that already has
+# fixed_slot_policy_version but predates goal_quality_progress is also valid
+# (and is not "legacy" in the allow_legacy_fixed sense -- see below).
 LEGACY_FIXED_HEADER = [
+    column for column in FIXED_HEADER
+    if column not in ("fixed_slot_policy_version", GOAL_QUALITY_COLUMN)
+]
+_LEGACY_FIXED_HEADER_WITH_POLICY_VERSION = [
+    column for column in FIXED_HEADER if column != GOAL_QUALITY_COLUMN
+]
+# Missing only fixed_slot_policy_version (already has goal_quality_progress):
+# a CSV from an engine build with the quality column but not yet the version
+# tag opt-in. Still "legacy" in the fixed_slot_policy_version sense.
+_LEGACY_FIXED_HEADER_WITH_QUALITY = [
     column for column in FIXED_HEADER if column != "fixed_slot_policy_version"
 ]
+
+# goal_quality_progress is purely additive and opt-in at the data level: CSVs
+# written before the engine computed it simply omit the trailing column.
+# Accept those automatically (no allow_legacy_fixed-style flag needed), since
+# nothing else about the row's meaning changes without it.
+_HEADER_WITHOUT_GOAL_QUALITY = {
+    "general": [c for c in GENERAL_HEADER if c != GOAL_QUALITY_COLUMN],
+    "fixed": _LEGACY_FIXED_HEADER_WITH_POLICY_VERSION,
+}
 
 Q1_COMPARE_HEADER = [
     "goal_id", "resource_tier", "biscuit_id", "initial_seed", "policy_seed",
@@ -93,7 +123,11 @@ def validate_header(
     if len(actual) != len(set(actual)):
         duplicates = sorted({name for name in actual if actual.count(name) > 1})
         raise ValueError(f"{source}: duplicate CSV header names: {duplicates}")
-    if kind == "fixed" and allow_legacy_fixed and actual == LEGACY_FIXED_HEADER:
+    if kind == "fixed" and allow_legacy_fixed and actual in (
+        LEGACY_FIXED_HEADER, _LEGACY_FIXED_HEADER_WITH_QUALITY,
+    ):
+        return actual
+    if kind in _HEADER_WITHOUT_GOAL_QUALITY and actual == _HEADER_WITHOUT_GOAL_QUALITY[kind]:
         return actual
     if actual != expected:
         missing = [name for name in expected if name not in actual]

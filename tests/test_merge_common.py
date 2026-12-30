@@ -12,8 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from mcts_csv_schema import GENERAL_HEADER, FIXED_HEADER
-from merge_common import ACTION_STAT_COLUMNS
+from mcts_csv_schema import GENERAL_HEADER, FIXED_HEADER, GOAL_QUALITY_COLUMN
+from merge_common import ACTION_STAT_COLUMNS, check_action_stat_header
 
 CHUNK_SIZE = 2
 
@@ -121,6 +121,43 @@ def run(script: str, src: Path, dst: Path, script_args: tuple[str, ...] = ()):
          "--chunks", "0,1", "--chunk-size", str(CHUNK_SIZE), *script_args],
         capture_output=True, text=True,
     )
+
+
+class CheckActionStatHeaderTests(unittest.TestCase):
+    """check_action_stat_header must tolerate an optional trailing
+    goal_quality_progress column (the engine-native continuous diagnostic)
+    after the 11 documented action-stat columns, but still enforce that
+    those 11 columns are last and in order otherwise."""
+
+    def test_accepts_header_without_goal_quality_column(self):
+        header = ["resource_tier", "goal_id", *ACTION_STAT_COLUMNS]
+        self.assertTrue(check_action_stat_header(header, Path("dummy.csv")))
+
+    def test_accepts_header_with_trailing_goal_quality_column(self):
+        header = ["resource_tier", "goal_id", *ACTION_STAT_COLUMNS, GOAL_QUALITY_COLUMN]
+        self.assertTrue(check_action_stat_header(header, Path("dummy.csv")))
+
+    def test_accepts_goal_quality_column_elsewhere_in_header(self):
+        # Only a *trailing* goal_quality_progress is stripped before the
+        # order check; here it sits earlier and never touches the last 11
+        # columns, so the action-stat tail is still intact and in order.
+        header = ["resource_tier", GOAL_QUALITY_COLUMN, "goal_id", *ACTION_STAT_COLUMNS]
+        self.assertTrue(check_action_stat_header(header, Path("dummy.csv")))
+
+    def test_rejects_out_of_order_action_stat_columns(self):
+        scrambled = [ACTION_STAT_COLUMNS[-1], *ACTION_STAT_COLUMNS[:-1]]
+        header = ["resource_tier", "goal_id", *scrambled, GOAL_QUALITY_COLUMN]
+        with self.assertRaises(SystemExit):
+            check_action_stat_header(header, Path("dummy.csv"))
+
+    def test_rejects_partial_action_stat_columns(self):
+        header = ["resource_tier", "goal_id", *ACTION_STAT_COLUMNS[:-1]]
+        with self.assertRaises(SystemExit):
+            check_action_stat_header(header, Path("dummy.csv"))
+
+    def test_returns_false_when_no_action_stat_columns_present(self):
+        header = ["resource_tier", "goal_id", "biscuit_id"]
+        self.assertFalse(check_action_stat_header(header, Path("dummy.csv")))
 
 
 class MergedV3MergeTests(unittest.TestCase):

@@ -2,8 +2,16 @@
 """Post-hoc continuous goal-quality reconstruction from existing MCTS CSVs.
 
 The goal specifications and option value ranges below mirror the constants in
-mcts_engine.cpp and mcts_fixed_slots.cpp. Do not change the C++ reward or raw
-CSV schema to use this diagnostic metric.
+mcts_engine.cpp and mcts_fixed_slots.cpp. This does NOT alter compute_reward()
+or the MCTS search itself.
+
+As of the goal_quality_progress CSV column (see mcts_csv_schema.GOAL_QUALITY_COLUMN),
+both engines also compute this exact formula natively per decision record and
+write it as an additive, opt-in trailing column. This module's
+goal_quality_from_frame() remains the correct reconstruction for any CSV
+written before that column existed (q1_matched_at_switch_analysis.aggregate_file
+prefers the engine-native column when present and falls back to this
+module otherwise); keep both implementations in sync if the formula changes.
 
 For each required target line:
 - a slot with the wrong option contributes 0;

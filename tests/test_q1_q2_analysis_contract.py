@@ -8,7 +8,8 @@ from analysis_io import (
     write_analysis_csv,
 )
 from mcts_csv_schema import (
-    FIXED_HEADER, LEGACY_FIXED_HEADER, expected_header, validate_header,
+    FIXED_HEADER, LEGACY_FIXED_HEADER, GOAL_QUALITY_COLUMN,
+    expected_header, validate_header,
 )
 from plot_results import plot_q1, plot_q1_progress, plot_q1_quality, plot_q2
 from q1_matched_at_switch_analysis import (
@@ -111,7 +112,9 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
     import csv
 
     path = tmp_path / "biscuit_tier_0_goal_0.csv"
-    header = expected_header("general")
+    # Omit goal_quality_progress to exercise the legacy reconstruction path
+    # (goal_quality_from_frame), which is what this test actually verifies.
+    header = [c for c in expected_header("general") if c != GOAL_QUALITY_COLUMN]
     rows = []
     for step, progress, score in ((0, 0.25, 80.0), (1, 0.75, 120.0)):
         row = {column: "0" for column in header}
@@ -151,6 +154,48 @@ def test_q1_aggregate_reconstructs_fractional_progress_from_existing_csv(tmp_pat
     assert int(summary.loc[0, "partial_progress_count"]) == 1
     assert summary.loc[0, "goal_progress_mean"] == pytest.approx(0.75)
     assert summary.loc[0, "mcts_reward_mean"] == pytest.approx(3.435)
+
+
+def test_q1_aggregate_prefers_engine_native_goal_quality_column(tmp_path):
+    """When the CSV already carries goal_quality_progress (written by the
+    engine's goal_quality_progress()), aggregate_file must use it directly
+    instead of recomputing from the slot columns -- even when the slot-based
+    reconstruction would give a different number, so this proves preference
+    rather than coincidental agreement."""
+    import csv
+
+    path = tmp_path / "biscuit_tier_0_goal_0.csv"
+    header = expected_header("general")
+    assert GOAL_QUALITY_COLUMN in header
+    row = {column: "0" for column in header}
+    # Slot columns alone would reconstruct to 0.5 / 0.99 (see the legacy test
+    # above), but the engine-native column says 0.3 -- deliberately different
+    # so a pass here can only mean the CSV value was used, not the slots.
+    row.update({
+        "progress": "0.25",
+        "goal_id": "0",
+        "resource_tier": "0",
+        "biscuit_id": "99",
+        "matched_at_switch": "1",
+        "goal_achieved": "0",
+        "terminal_reason": "1",
+        "bg_spent": "0",
+        "bl_spent": "1",
+        "decision_step": "0",
+        "biscuit_score": "80",
+        GOAL_QUALITY_COLUMN: "0.3",
+        **{f"slot{slot}_opt_idx": "5" for slot in range(4)},
+        **{f"slot{slot}_value": "4.0" for slot in range(4)},
+    })
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header)
+        writer.writeheader()
+        writer.writerow(row)
+
+    biscuits = aggregate_file(str(path), schema_kind="general")
+    assert len(biscuits) == 1
+    assert biscuits.loc[0, "goal_quality"] == pytest.approx(0.3)
+    assert biscuits.loc[0, "best_goal_quality"] == pytest.approx(0.3)
 
 
 def test_q1_analysis_includes_censored_search_paths_as_diagnostic(tmp_path):

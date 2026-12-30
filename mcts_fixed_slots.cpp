@@ -143,6 +143,53 @@ inline float goal_progress(const Biscuit& b, const Goal& goal) {
     return static_cast<float>(count) / static_cast<float>(total_required);
 }
 
+// Ratio threshold a slot's (val-lo)/(hi-lo) must clear to count as `tier`.
+// Mirrors get_tier()'s cutoffs; only used by goal_quality_progress below.
+inline float min_tier_ratio(int tier) {
+    switch (tier) {
+        case 5: return 0.99f;
+        case 4: return 0.90f;
+        case 3: return 0.75f;
+        case 2: return 0.50f;
+        default: return 0.0f;
+    }
+}
+
+// Continuous, additive diagnostic: unlike goal_progress()'s discrete
+// matched-slot count, an option that matches the right opt_idx but falls
+// short of the goal's minimum tier still earns fractional credit, so two
+// non-achieving states can be compared by "how close" rather than only by
+// whole matched slots. Does NOT feed compute_reward() or the MCTS search in
+// any way -- it is recorded purely for post-hoc analysis. This mirrors
+// goal_quality.compute_goal_quality() in the Python analysis pipeline and
+// mcts_engine.cpp's copy exactly; keep all three in sync if any changes.
+inline float goal_quality_progress(const Biscuit& b, const Goal& goal) {
+    int total_required = 0;
+    for (const auto& g : goal) total_required += g.required;
+    if (total_required == 0) return 1.0f;
+
+    float total = 0.0f;
+    for (const auto& entry : goal) {
+        const float lo = OPT_LO[entry.opt_idx];
+        const float hi = OPT_HI[entry.opt_idx];
+        const float threshold = min_tier_ratio(entry.min_tier);
+        std::array<float, 4> credit{};
+        for (size_t i = 0; i < b.size(); ++i) {
+            if (b[i].opt_idx != entry.opt_idx) { credit[i] = 0.0f; continue; }
+            float ratio = (hi > lo) ? (b[i].val - lo) / (hi - lo) : 1.0f;
+            ratio = std::clamp(ratio, 0.0f, 1.0f);
+            credit[i] = (threshold > 0.0f)
+                ? std::clamp(ratio / threshold, 0.0f, 1.0f)
+                : 1.0f;
+        }
+        std::sort(credit.begin(), credit.end());
+        const int required = std::min(entry.required, static_cast<int>(credit.size()));
+        for (size_t i = credit.size() - static_cast<size_t>(required); i < credit.size(); ++i)
+            total += credit[i];
+    }
+    return std::clamp(total / static_cast<float>(total_required), 0.0f, 1.0f);
+}
+
 inline float slot_contribution(int opt_idx, float val) {
     float lo = OPT_LO[opt_idx];
     float hi = OPT_HI[opt_idx];
@@ -290,6 +337,9 @@ struct Record {
     std::array<int, 4> slot_match_x{};
     std::array<int, 4> slot_match_step{};
     std::array<float, 4> slot_match_score{};
+    // Additive diagnostic column; see goal_quality_progress(). Does not
+    // affect compute_reward() or the MCTS search.
+    float goal_quality_progress = 0.0f;
 };
 
 struct MCTSTree {
@@ -505,6 +555,7 @@ struct MCTSTree {
     {
         rec.fixed_slot_mask = fixed_slot_mask;
         rec.progress = goal_progress(b, goal);
+        rec.goal_quality_progress = goal_quality_progress(b, goal);
         rec.bg = bg;
         rec.bl = bl;
         rec.score = biscuit_score(b);
@@ -793,7 +844,8 @@ static const std::string CSV_HEADER =
 "slot1_opt_idx,slot1_value,slot1_tier,slot1_matched,slot1_match_event,slot1_match_action,slot1_match_x,slot1_match_step,slot1_match_score,"
 "slot2_opt_idx,slot2_value,slot2_tier,slot2_matched,slot2_match_event,slot2_match_action,slot2_match_x,slot2_match_step,slot2_match_score,"
 "slot3_opt_idx,slot3_value,slot3_tier,slot3_matched,slot3_match_event,slot3_match_action,slot3_match_x,slot3_match_step,slot3_match_score,"
-"q_light_0,q_light_1,q_light_2,q_light_3,visits_general,visits_light_0,visits_light_1,visits_light_2,visits_light_3,visits_stop,legal_mask\n";
+"q_light_0,q_light_1,q_light_2,q_light_3,visits_general,visits_light_0,visits_light_1,visits_light_2,visits_light_3,visits_stop,legal_mask,"
+"goal_quality_progress\n";
 
 static constexpr int EXIT_INTERRUPTED = 75;       // SIGINT/SIGTERM 안전 종료
 
@@ -1212,6 +1264,7 @@ int run_mcts_pipeline(const MCTSConfig& cfg)
                 for (size_t a = 0; a < N_ACTIONS; ++a)
                     f << "," << r.action_visits[a];
                 f << "," << r.legal_mask;
+                f << "," << r.goal_quality_progress;
                 f << "\n";
             }
             f.flush();

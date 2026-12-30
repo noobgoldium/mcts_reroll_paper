@@ -71,7 +71,7 @@ SPEC: list[tuple[str, str]] = (
     + [("matched_count", U8), ("goal_achieved", U8), ("bg_spent", U32),
        ("bl_spent", U32), ("decision_step", U16), ("matched_at_switch", I8),
        ("bl_remaining_at_switch", I32), ("light_session_active", U8),
-       ("fixed_slot_mask", U8)]
+       ("fixed_slot_mask", U8), ("goal_quality_progress", F32)]
 )
 SPEC_NAMES = [n for n, _ in SPEC]
 SPEC_TYPE = dict(SPEC)
@@ -97,7 +97,7 @@ def arrow_schema():
 
 def needed_columns(header: list[str]) -> list[str]:
     """CSV에서 읽어야 하는 컬럼 (SPEC 컬럼 + q 유도에 필요한 보조 컬럼)."""
-    extra = ["q_stop_visits", "fixed_slot_policy_version"]
+    extra = ["q_stop_visits", "fixed_slot_policy_version", "goal_quality_progress"]
     want = set(SPEC_NAMES) | set(extra)
     return [c for c in header if c in want]
 

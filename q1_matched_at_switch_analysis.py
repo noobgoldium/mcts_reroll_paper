@@ -23,7 +23,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from mcts_csv_schema import validate_header as validate_mcts_header
+from mcts_csv_schema import (
+    validate_header as validate_mcts_header,
+    GOAL_QUALITY_COLUMN,
+)
 from goal_quality import goal_quality_from_frame
 
 from analysis_io import write_analysis_csv
@@ -67,7 +70,9 @@ def aggregate_file(
         ["fixed_slot_mask"]
         + (["fixed_slot_policy_version"] if "fixed_slot_policy_version" in header else [])
     ) if schema_kind == "fixed" else []
-    read_columns = REQUIRED + slot_columns + fixed_columns
+    has_engine_quality_column = GOAL_QUALITY_COLUMN in header
+    quality_columns = [GOAL_QUALITY_COLUMN] if has_engine_quality_column else []
+    read_columns = REQUIRED + slot_columns + fixed_columns + quality_columns
     df = pd.read_csv(path, usecols=read_columns)
     for col in read_columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -97,9 +102,20 @@ def aggregate_file(
 
     key = ["resource_tier", "goal_id", "biscuit_id"]
     df = df.sort_values(key + ["decision_step"], kind="stable").copy()
-    # Reconstruct continuous target quality from the four persisted slot option/value
-    # pairs. This is diagnostic-only and does not alter the historical MCTS reward.
-    df["goal_quality_progress"] = goal_quality_from_frame(df)
+    if has_engine_quality_column:
+        # The engine now records this continuous diagnostic directly
+        # (mcts_engine.cpp's goal_quality_progress(), computed with the exact
+        # same formula as goal_quality_from_frame() below); prefer it so we
+        # don't recompute from the slot columns when the authoritative value
+        # is already there.
+        df["goal_quality_progress"] = pd.to_numeric(
+            df[GOAL_QUALITY_COLUMN], errors="coerce"
+        ).clip(0.0, 1.0)
+    else:
+        # Legacy CSVs predate the engine-native column: reconstruct continuous
+        # target quality from the four persisted slot option/value pairs.
+        # Diagnostic-only; does not alter the historical MCTS reward.
+        df["goal_quality_progress"] = goal_quality_from_frame(df)
 
     # The fixed-slot generator records which physical positions were designated
     # as immutable. Audit old fixed CSVs because the historical general-reroll
